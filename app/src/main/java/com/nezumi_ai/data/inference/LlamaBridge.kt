@@ -87,7 +87,8 @@ object LlamaBridge {
         cacheTypeV: String,
         gpuBackend: String,
         imageMaxTokens: Int,
-        projectorUseGpu: Boolean
+        projectorUseGpu: Boolean,
+        visionThreads: Int
     ): Long
 
     /** 直近の llamaInit 失敗時に llama.cpp が出力した ERROR ログ。 */

@@ -30,6 +30,8 @@ object PreferencesHelper {
     private const val KEY_REQUIRE_MULTIMODAL = "require_multimodal"
     private const val KEY_LLAMACPP_IMAGE_MAX_TOKENS = "llamacpp_image_max_tokens"
     private const val KEY_LLAMACPP_PROJECTOR_USE_GPU = "llamacpp_projector_use_gpu"
+    private const val KEY_LLAMACPP_IMAGE_RESIZE_MAX_DIM = "llamacpp_image_resize_max_dim"
+    private const val KEY_LLAMACPP_VISION_THREADS = "llamacpp_vision_threads"
     private const val KEY_LLAMACPP_THREADS_BATCH = "llamacpp_threads_batch"
     private const val KEY_LLAMACPP_REPEAT_PENALTY = "llamacpp_repeat_penalty"
     private const val KEY_LLAMACPP_REPEAT_LAST_N = "llamacpp_repeat_last_n"
@@ -407,6 +409,32 @@ object PreferencesHelper {
     fun setLlamaCppProjectorUseGpu(context: Context, value: Boolean) {
         getSharedPreferences(context).edit()
             .putBoolean(KEY_LLAMACPP_PROJECTOR_USE_GPU, value).apply()
+    }
+
+    /**
+     * マルチモーダル画像のリサイズ上限（長辺 px）。
+     * 0 = リサイズしない。正の値のときはアスペクト比を維持して長辺をこの値以下に縮小する。
+     * デフォルトは 720（スマホのスクリーンショットが読みやすい画質の境目）。
+     */
+    fun getLlamaCppImageResizeMaxDim(context: Context): Int =
+        getSharedPreferences(context).getInt(KEY_LLAMACPP_IMAGE_RESIZE_MAX_DIM, 720)
+
+    fun setLlamaCppImageResizeMaxDim(context: Context, value: Int) {
+        getSharedPreferences(context).edit()
+            .putInt(KEY_LLAMACPP_IMAGE_RESIZE_MAX_DIM, value.coerceIn(0, 4096)).apply()
+    }
+
+    /**
+     * ビジョン（mtmd）エンコードに使うスレッド数の上限。
+     * 0 = LLM と同じ n_threads を使う。正の値のときは min(n_threads, この値) を使う。
+     * デフォルトは 4（UI フレームドロップ防止）。
+     */
+    fun getLlamaCppVisionThreads(context: Context): Int =
+        getSharedPreferences(context).getInt(KEY_LLAMACPP_VISION_THREADS, 4)
+
+    fun setLlamaCppVisionThreads(context: Context, value: Int) {
+        getSharedPreferences(context).edit()
+            .putInt(KEY_LLAMACPP_VISION_THREADS, value.coerceIn(0, 16)).apply()
     }
 
     fun getLlamaCppThreadsBatch(context: Context): Int =

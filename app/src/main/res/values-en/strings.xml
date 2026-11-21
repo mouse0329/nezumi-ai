@@ -932,6 +932,12 @@ Used by the web page fetch tool to convert fetched HTML into Markdown. Version u
     <string name="settings_kv_unified_desc">Enable the unified KV-cache mode.</string>
     <string name="settings_projector_use_gpu">Process projector on GPU</string>
     <string name="settings_projector_use_gpu_desc">Run multimodal projector (mmproj) image encoding on GPU. Turn off to use CPU and reduce UI lag from GPU contention during inference. Takes effect after model reload.</string>
+    <string name="settings_image_resize_max_dim">Image resize max (long side)</string>
+    <string name="settings_image_resize_max_dim_none">No resize</string>
+    <string name="settings_image_resize_max_dim_desc">Downscale multimodal images so the long side is at most this many pixels (aspect ratio preserved). 0 disables resize. Default is 720. Sweet spot for readable phone screenshots; helps reduce vision encode load and UI lag.</string>
+    <string name="settings_vision_threads">Vision encode threads</string>
+    <string name="settings_vision_threads_default">Same as LLM</string>
+    <string name="settings_vision_threads_desc">Maximum threads for multimodal projector (mtmd) image encoding. 0 uses the LLM n_threads. Default is 4. Helps prevent UI frame drops. Takes effect after model reload.</string>
     <string name="settings_rope_base">RoPE frequency base</string>
     <string name="settings_rope_base_hint">0 = use the GGUF value (same as llama.cpp). 500000 breaks Qwen3.5</string>
     <string name="settings_rope_scale">RoPE frequency scale</string>

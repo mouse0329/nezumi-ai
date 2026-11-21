@@ -18,6 +18,7 @@ class LlamaCppContext(
     gpuBackend: String = LlamaCppGpuBackend.CPU,
     imageMaxTokens: Int = 0,
     projectorUseGpu: Boolean = true,
+    visionThreads: Int = 0,
     seed: Int = -1,
     repeatLastN: Int = 64,
     offloadKqv: Boolean = true,
@@ -50,7 +51,8 @@ class LlamaCppContext(
             cacheTypeV,
             gpuBackend,
             imageMaxTokens,
-            projectorUseGpu
+            projectorUseGpu,
+            visionThreads
         )
     } else {
         0L

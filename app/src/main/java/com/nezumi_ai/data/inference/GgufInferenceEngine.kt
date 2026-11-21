@@ -429,6 +429,8 @@ class GgufInferenceEngine(
                         // プロジェクターを CPU に固定すると UI との GPU 競合を避けられる。
                         projectorUseGpu = com.nezumi_ai.utils.PreferencesHelper
                             .getLlamaCppProjectorUseGpu(appContext),
+                        visionThreads = com.nezumi_ai.utils.PreferencesHelper
+                            .getLlamaCppVisionThreads(appContext),
                         seed = seed,
                         repeatLastN = repeatLastN,
                         offloadKqv = offloadKqv,
@@ -1477,6 +1479,9 @@ class GgufInferenceEngine(
         Log.d(TAG, "generateRound: maxTokens=$maxTokens, temperature=${config.temperature}, topP=${config.topP}, topK=${config.maxTopK}")
 
         // 画像を一時ファイルに保存
+        // 設定のリサイズ上限（長辺）を使用。0 のときはリサイズしない。
+        // アスペクト比は維持する。
+        val resizeMaxDim = com.nezumi_ai.utils.PreferencesHelper.getLlamaCppImageResizeMaxDim(appContext)
         val imagePaths = if (images.isNotEmpty()) {
             images.mapIndexed { index, bitmap ->
                 val tempFile = File(appContext.cacheDir, "temp_img_${System.currentTimeMillis()}_$index.png")
@@ -1485,9 +1490,19 @@ class GgufInferenceEngine(
                 } else {
                     bitmap
                 }
-                tempFile.outputStream().use { out ->
-                    software.compress(Bitmap.CompressFormat.PNG, 100, out)
+                // 設定値が 0 より大きいときのみ、長辺をその値以下に縮小（アスペクト比維持）
+                val scaled = if (resizeMaxDim > 0 && (software.width > resizeMaxDim || software.height > resizeMaxDim)) {
+                    val scale = resizeMaxDim.toFloat() / maxOf(software.width, software.height)
+                    val w = (software.width * scale).toInt().coerceAtLeast(1)
+                    val h = (software.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(software, w, h, true)
+                } else {
+                    software
                 }
+                tempFile.outputStream().use { out ->
+                    scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                if (scaled !== software) scaled.recycle()
                 if (software !== bitmap) software.recycle()
                 tempFile.absolutePath
             }

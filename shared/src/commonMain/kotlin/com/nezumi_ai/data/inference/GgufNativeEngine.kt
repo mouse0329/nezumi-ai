@@ -39,7 +39,8 @@ interface GgufNativeEngine {
         cacheTypeV: String = "f16",
         gpuBackend: String,
         imageMaxTokens: Int,
-        projectorUseGpu: Boolean
+        projectorUseGpu: Boolean,
+        visionThreads: Int = 0
     ): Long
 
     fun free(ctx: Long)

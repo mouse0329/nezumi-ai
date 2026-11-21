@@ -34,7 +34,8 @@ class AndroidGgufNativeEngine : GgufNativeEngine {
         cacheTypeV: String,
         gpuBackend: String,
         imageMaxTokens: Int,
-        projectorUseGpu: Boolean
+        projectorUseGpu: Boolean,
+        visionThreads: Int
     ): Long = LlamaBridge.llamaInit(
         modelPath = modelPath,
         nCtx = nCtx,
@@ -58,7 +59,8 @@ class AndroidGgufNativeEngine : GgufNativeEngine {
         cacheTypeV = cacheTypeV,
         gpuBackend = gpuBackend,
         imageMaxTokens = imageMaxTokens,
-        projectorUseGpu = projectorUseGpu
+        projectorUseGpu = projectorUseGpu,
+        visionThreads = visionThreads
     )
 
     override fun free(ctx: Long) {

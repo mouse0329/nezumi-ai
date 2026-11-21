@@ -607,6 +607,76 @@ internal fun SettingsComposeFragment.GgufLlamaCppSettingsCard(settingsSearchJump
                             )
                         }
 
+                        // 画像リサイズ上限（長辺）。0 = リサイズしない。アスペクト比維持。
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(id = R.string.settings_image_resize_max_dim),
+                                    color = colorResource(id = R.color.text_secondary),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (llamaCppImageResizeMaxDim <= 0) stringResource(id = R.string.settings_image_resize_max_dim_none) else llamaCppImageResizeMaxDim.toString(),
+                                    color = colorResource(id = R.color.primary),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                )
+                            }
+                            Slider(
+                                value = llamaCppImageResizeMaxDim.toFloat(),
+                                onValueChange = { llamaCppImageResizeMaxDim = it.roundToInt().coerceIn(0, 4096) },
+                                valueRange = 0f..4096f,
+                                steps = 4096/64 - 1,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = stringResource(id = R.string.settings_image_resize_max_dim_desc),
+                                color = colorResource(id = R.color.text_secondary),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
+                        // ビジョンエンコード用スレッド上限。0 = LLM と同じ。
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(id = R.string.settings_vision_threads),
+                                    color = colorResource(id = R.color.text_secondary),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (llamaCppVisionThreads <= 0) stringResource(id = R.string.settings_vision_threads_default) else llamaCppVisionThreads.toString(),
+                                    color = colorResource(id = R.color.primary),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                )
+                            }
+                            Slider(
+                                value = llamaCppVisionThreads.toFloat(),
+                                onValueChange = { llamaCppVisionThreads = it.roundToInt().coerceIn(0, 16) },
+                                valueRange = 0f..16f,
+                                steps = 15,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = stringResource(id = R.string.settings_vision_threads_desc),
+                                color = colorResource(id = R.color.text_secondary),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
                         // プロジェクター (mmproj) の GPU オフロード。
                         // オフにすると画像エンコードを CPU で行い、UI との GPU 競合による画面遅延を避ける。
                         Row(

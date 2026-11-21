@@ -164,6 +164,8 @@ class SettingsComposeFragment : Fragment() {
     // マルチモーダル (mtmd) の画像最大トークン数。0 = デフォルト (256)。
     internal var llamaCppImageMaxTokens by mutableStateOf(0)
     internal var llamaCppProjectorUseGpu by mutableStateOf(true)
+    internal var llamaCppImageResizeMaxDim by mutableStateOf(720)
+    internal var llamaCppVisionThreads by mutableStateOf(4)
     internal var llamaCppKvUnified by mutableStateOf(true)
     internal var llamaCppNKeep by mutableStateOf(0)
     internal var llamaCppRopeFreqBase by mutableStateOf(0.0f)
@@ -830,6 +832,8 @@ class SettingsComposeFragment : Fragment() {
                     append(llamaCppUBatchSize); append('|')
                     append(llamaCppImageMaxTokens); append('|')
                     append(llamaCppProjectorUseGpu); append('|')
+                    append(llamaCppImageResizeMaxDim); append('|')
+                    append(llamaCppVisionThreads); append('|')
                     append(llamaCppKvUnified); append('|')
                     append(llamaCppNKeep); append('|')
                     append(llamaCppRopeFreqBase); append('|')
@@ -2036,6 +2040,8 @@ class SettingsComposeFragment : Fragment() {
             llamaCppUBatchSize = uBatchSize
             llamaCppImageMaxTokens = PreferencesHelper.getLlamaCppImageMaxTokens(requireContext())
             llamaCppProjectorUseGpu = PreferencesHelper.getLlamaCppProjectorUseGpu(requireContext())
+            llamaCppImageResizeMaxDim = PreferencesHelper.getLlamaCppImageResizeMaxDim(requireContext())
+            llamaCppVisionThreads = PreferencesHelper.getLlamaCppVisionThreads(requireContext())
             llamaCppKvUnified = settingsRepository.getLlamaCppKvUnified()
             llamaCppNKeep = nKeep
             llamaCppRopeFreqBase = ropeFreqBase
@@ -2148,6 +2154,8 @@ class SettingsComposeFragment : Fragment() {
         settingsRepository.updateLlamaCppUBatchSize(llamaCppUBatchSize)
         PreferencesHelper.setLlamaCppImageMaxTokens(requireContext(), llamaCppImageMaxTokens)
         PreferencesHelper.setLlamaCppProjectorUseGpu(requireContext(), llamaCppProjectorUseGpu)
+        PreferencesHelper.setLlamaCppImageResizeMaxDim(requireContext(), llamaCppImageResizeMaxDim)
+        PreferencesHelper.setLlamaCppVisionThreads(requireContext(), llamaCppVisionThreads)
         settingsRepository.updateLlamaCppKvUnified(llamaCppKvUnified)
         settingsRepository.updateLlamaCppNKeep(llamaCppNKeep)
         settingsRepository.updateLlamaCppRopeFreqBase(llamaCppRopeFreqBase)

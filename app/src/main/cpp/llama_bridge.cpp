@@ -776,7 +776,8 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaInit(
     jstring j_cache_type_v,
     jstring j_gpu_backend,
     jint image_max_tokens,
-    jboolean projector_use_gpu)
+    jboolean projector_use_gpu,
+    jint vision_threads)
 {
     std::call_once(g_backend_init_once, []()
                    {
@@ -1001,8 +1002,11 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaInit(
 
         mtmd_context_params mctx_params = mtmd_context_params_default();
         // mtmd-cli init_vision_context と同じ既定値に揃える
+        // ビジョンエンコードのスレッド数は設定で制御（0 = LLM と同じ n_threads）。
+        // UI フレームドロップ防止のため上限を設けられる。
         mctx_params.use_gpu = projector_use_gpu == JNI_TRUE;
-        mctx_params.n_threads = n_threads;
+        const int vision_thr = (vision_threads > 0) ? std::min(n_threads, vision_threads) : n_threads;
+        mctx_params.n_threads = vision_thr;
         mctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO; // CLI 既定 (CLIP 側で自動判定)
         mctx_params.warmup = true;                                 // CLI 既定
         mctx_params.image_max_tokens = image_max_tokens > 0 ? image_max_tokens : -1; // -1 = モデル metadata
@@ -1747,9 +1751,21 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeCompleteWithMedia(
     std::vector<mtmd_input_text> texts(segments.size());
     std::vector<mtmd_input_part> parts;
     parts.reserve(segments.size() * 2);
+    // Qwen-VL 系の自動 frame merge (llama.cpp #21858/#24303) による
+    // 連続画像のフレームドロップを防ぐため、空テキスト間にセパレータを挿入。
+    static const std::string k_sep = " ";
     for (size_t i = 0; i < segments.size(); ++i)
     {
-        texts[i] = {segments[i].data(), segments[i].size(), /* add_special */ false, /* parse_special */ true};
+        const std::string &seg = segments[i];
+        if (seg.empty() && i > 0 && i < bitmaps.size())
+        {
+            // 連続メディア間の空セグメントをスペースで置換して merge を抑止
+            texts[i] = {k_sep.data(), k_sep.size(), /* add_special */ false, /* parse_special */ true};
+        }
+        else
+        {
+            texts[i] = {seg.data(), seg.size(), /* add_special */ false, /* parse_special */ true};
+        }
         parts.push_back({&texts[i], nullptr});
         if (i < bitmaps.size())
             parts.push_back({nullptr, bitmaps[i]});

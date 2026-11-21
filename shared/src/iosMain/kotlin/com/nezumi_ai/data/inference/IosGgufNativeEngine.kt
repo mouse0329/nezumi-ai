@@ -34,7 +34,8 @@ class IosGgufNativeEngine : GgufNativeEngine {
         cacheTypeV: String,
         gpuBackend: String,
         imageMaxTokens: Int,
-        projectorUseGpu: Boolean
+        projectorUseGpu: Boolean,
+        visionThreads: Int
     ): Long = 0L
 
     override fun free(ctx: Long) = Unit
