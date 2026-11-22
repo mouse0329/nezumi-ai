@@ -163,7 +163,7 @@ class SettingsComposeFragment : Fragment() {
     internal var llamaCppUBatchSize by mutableStateOf(512)
     // マルチモーダル (mtmd) の画像最大トークン数。0 = デフォルト (256)。
     internal var llamaCppImageMaxTokens by mutableStateOf(0)
-    internal var llamaCppProjectorUseGpu by mutableStateOf(true)
+    internal var llamaCppProjectorUseGpu by mutableStateOf(false)
     internal var llamaCppImageResizeMaxDim by mutableStateOf(720)
     internal var llamaCppVisionThreads by mutableStateOf(4)
     internal var llamaCppKvUnified by mutableStateOf(true)

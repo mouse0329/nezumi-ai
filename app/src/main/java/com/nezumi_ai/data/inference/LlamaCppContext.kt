@@ -17,7 +17,7 @@ class LlamaCppContext(
     ropeFreqScale: Float = 1f,
     gpuBackend: String = LlamaCppGpuBackend.CPU,
     imageMaxTokens: Int = 0,
-    projectorUseGpu: Boolean = true,
+    projectorUseGpu: Boolean = false,
     visionThreads: Int = 0,
     seed: Int = -1,
     repeatLastN: Int = 64,

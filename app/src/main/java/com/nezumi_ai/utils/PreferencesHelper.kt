@@ -401,10 +401,11 @@ object PreferencesHelper {
     /**
      * マルチモーダルプロジェクター (mmproj) を GPU にオフロードするか。
      * false のときは CPU で画像エンコードし、UI との GPU 競合を避ける。
-     * 既定は true（従来どおり LLM が GPU ならプロジェクターも GPU）。
+     * 既定は false。Vulkan プロジェクターと HWUI の競合でフレーム落ち（Davey / skipped frames）が
+     * 起きやすいため、デフォルトでは UI の滑らかさを優先する。高速化したいユーザーは設定でオン。
      */
     fun getLlamaCppProjectorUseGpu(context: Context): Boolean =
-        getSharedPreferences(context).getBoolean(KEY_LLAMACPP_PROJECTOR_USE_GPU, true)
+        getSharedPreferences(context).getBoolean(KEY_LLAMACPP_PROJECTOR_USE_GPU, false)
 
     fun setLlamaCppProjectorUseGpu(context: Context, value: Boolean) {
         getSharedPreferences(context).edit()
