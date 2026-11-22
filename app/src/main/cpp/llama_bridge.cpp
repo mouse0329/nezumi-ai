@@ -188,6 +188,9 @@ struct NezumiLlamaCtx
     bool session_prefix_valid = false;
     // hybrid / recurrent: partial seq_rm が原理的に失敗しやすい (llama.cpp #22534 等)
     bool is_hybrid_memory = false;
+    // nativeFormatChatSingle 成功直後 true。次の nativeComplete を append_suffix 扱いする。
+    // 長さヒューリスティック誤爆を避け、多ターンの KV リサイクルを最大化する。
+    bool expect_append_suffix = false;
     // 直近 prefill 完了時点の n_past。キャンセル時はここまで巻き戻し、生成途中トークンだけ捨てる。
     int post_prefill_n_past = 0;
     // 明示 Jinja テンプレートのコンパイル結果キャッシュ（毎回 common_chat_templates_init しない）
@@ -1208,10 +1211,27 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaClearKvCache(
     nc->post_prefill_n_past = 0;
     nc->session_tokens.clear();
     nc->session_prefix_valid = false;
+    nc->expect_append_suffix = false;
     nc->perf_prev_prompt_tokens.clear();
     nc->cached_fmt_past_key.clear();
     nc->cached_fmt_past.clear();
     LOGI("llamaClearKvCache: done (n_past reset to 0, session_tokens cleared)");
+}
+
+// Kotlin が同一経路で suffix を組み立てたとき、次の nativeComplete を append_suffix にする。
+extern "C" JNIEXPORT void JNICALL
+Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeSetExpectAppendSuffix(
+    JNIEnv * /* env */,
+    jobject /* obj */,
+    jlong j_ctx,
+    jboolean expect)
+{
+    auto *nc = reinterpret_cast<NezumiLlamaCtx *>(j_ctx);
+    if (!nc)
+        return;
+    nc->expect_append_suffix = (expect == JNI_TRUE);
+    LOGI("nativeSetExpectAppendSuffix: %d (n_past=%d)",
+         nc->expect_append_suffix ? 1 : 0, nc->n_past);
 }
 
 // ─── 推論（低レベルプリミティブ） ─────────────────────────────────
@@ -1426,6 +1446,17 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeComplete(
     env->ReleaseStringUTFChars(j_prompt, prompt);
     std::vector<std::string> stop_words = jstring_array_to_vector(env, j_stop_words);
 
+    // Kotlin が同一経路で作った suffix を明示するマーカー。
+    // トークナイズ前に剥がし、expect_append_suffix を立てる。
+    static const char kAppendSuffixMarker[] = "\x01NEZUMI_APPEND_SUFFIX\x01";
+    if (prompt_str.rfind(kAppendSuffixMarker, 0) == 0)
+    {
+        prompt_str.erase(0, sizeof(kAppendSuffixMarker) - 1);
+        nc->expect_append_suffix = true;
+        LOGI("nativeComplete: APPEND_SUFFIX marker stripped, remainder_len=%zu n_past=%d",
+             prompt_str.size(), nc->n_past);
+    }
+
     // add_special=false: チャットテンプレート適用後の文字列が渡る前提（旧 rn-completion と同じ）
     const llama_vocab *vocab = llama_model_get_vocab(nc->model);
     std::vector<llama_token> tokens = common_tokenize(vocab, prompt_str, /* add_special */ false, /* parse_special */ true);
@@ -1470,11 +1501,14 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeComplete(
 
     const char *cache_path = "full";
     int prefill_from = 0;
+    // formatChatSingle フラグは append_suffix 分岐で消費。Path A/B に入る場合はここで捨てる。
+    const bool pending_suffix = nc->expect_append_suffix;
 
     if (nc->session_prefix_valid &&
         common == static_cast<size_t>(nc->n_past) && common <= tokens.size())
     {
         // Path A: 入力が session の接頭辞一致（フル prompt 再送時の差分）。hybrid OK
+        nc->expect_append_suffix = false;
         cache_path = (common == tokens.size()) ? "exact" : "append";
         prefill_from = static_cast<int>(common);
     }
@@ -1482,51 +1516,16 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeComplete(
              common > 0 && common < static_cast<size_t>(nc->n_past))
     {
         // Path B: 途中まで一致。末尾削除を試す。
-        // hybrid/recurrent は範囲指定 seq_rm が失敗しやすいので p1=-1 も試す。
+        // hybrid/recurrent (Mamba/SSM 系) は recurrent state が累積型のため部分 seq_rm が
+        // 原理的に失敗する (llama.cpp #20498 / #21099 / #22534 / memory-recurrent.cpp)。
+        // 失敗が分かっているのに試すとログノイズと無駄なクリアになるので、hybrid では
+        // 最初からフルクリアへ倒す。多ターンは Kotlin formatChatSingle + append_suffix 必須。
+        nc->expect_append_suffix = false;
         llama_memory_t mem = llama_get_memory(nc->ctx);
-        const llama_pos p0 = static_cast<llama_pos>(common);
-        const llama_pos p1 = static_cast<llama_pos>(nc->n_past);
-        bool removed = llama_memory_seq_rm(mem, 0, p0, p1);
-        if (!removed)
+        if (nc->is_hybrid_memory)
         {
-            LOGW("nativeComplete: seq_rm[%d,%d) failed, retry seq_rm[%d,-1)",
-                 (int)p0, (int)p1, (int)p0);
-            removed = llama_memory_seq_rm(mem, 0, p0, -1);
-        }
-        if (removed)
-        {
-            nc->n_past = static_cast<int>(common);
-            nc->session_tokens.resize(common);
-            cache_path = "rewind";
-            prefill_from = static_cast<int>(common);
-        }
-        else if (nc->is_hybrid_memory &&
-                 common == static_cast<size_t>(nc->post_prefill_n_past) &&
-                 static_cast<int>(tokens.size()) > static_cast<int>(common))
-        {
-            // hybrid: 生成分の部分削除は失敗するのが正常 (llama.cpp #22534 / #20428)。
-            // フルプロンプト再送で「共通接頭辞 + 新規」の形なら、破壊的 wipe の代わりに
-            // キャッシュを捨てて全 prefill するしかないが、common が大きいほど痛い。
-            // ここでは append できないため full になるが、ログで hybrid 経路を明示する。
-            // 多ターンは Kotlin formatChatSingle + append_suffix を使うこと。
-            LOGW("nativeComplete: hybrid seq_rm failed (common=%zu n_past=%d) — full prefill "
-                 "(prefer formatChatSingle/append_suffix next turn)",
-                 common, perf_n_past_before);
-            llama_memory_clear(mem, true);
-            nc->n_past = 0;
-            nc->session_tokens.clear();
-            nc->session_prefix_valid = false;
-            cache_path = "full";
-            prefill_from = 0;
-            common = 0;
-        }
-        else if (nc->is_hybrid_memory && common > 0 &&
-                 static_cast<int>(tokens.size()) == static_cast<int>(common))
-        {
-            // 生成だけ落として exact にしたいが hybrid では不可。
-            // PR #22534 にならい、共通接頭辞の wipe は避ける: 生成残りを無視できず
-            // logits 位置がずれるため、ここも full clear が安全。
-            LOGW("nativeComplete: hybrid cannot trim gen (common=%zu n_past=%d), full clear",
+            LOGW("nativeComplete: hybrid Path B skipped (common=%zu n_past=%d) — full prefill "
+                 "(prefer formatChatSingle/append_suffix; SSM cannot partial seq_rm)",
                  common, perf_n_past_before);
             llama_memory_clear(mem, true);
             nc->n_past = 0;
@@ -1538,32 +1537,91 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeComplete(
         }
         else
         {
-            LOGW("nativeComplete: seq_rm failed (common=%zu n_past=%d n_tokens=%d), full clear",
-                 common, perf_n_past_before, n_tokens);
-            llama_memory_clear(mem, true);
+            // pure transformer: 範囲指定 → 失敗時は p1=-1 も試す
+            const llama_pos p0 = static_cast<llama_pos>(common);
+            const llama_pos p1 = static_cast<llama_pos>(nc->n_past);
+            bool removed = llama_memory_seq_rm(mem, 0, p0, p1);
+            if (!removed)
+            {
+                LOGW("nativeComplete: seq_rm[%d,%d) failed, retry seq_rm[%d,-1)",
+                     (int)p0, (int)p1, (int)p0);
+                removed = llama_memory_seq_rm(mem, 0, p0, -1);
+            }
+            if (removed)
+            {
+                nc->n_past = static_cast<int>(common);
+                nc->session_tokens.resize(common);
+                cache_path = "rewind";
+                prefill_from = static_cast<int>(common);
+            }
+            else
+            {
+                LOGW("nativeComplete: seq_rm failed (common=%zu n_past=%d n_tokens=%d), full clear",
+                     common, perf_n_past_before, n_tokens);
+                llama_memory_clear(mem, true);
+                nc->n_past = 0;
+                nc->session_tokens.clear();
+                nc->session_prefix_valid = false;
+                cache_path = "full";
+                prefill_from = 0;
+                common = 0;
+            }
+        }
+    }
+    else if (common == 0 && nc->n_past > 0 && n_tokens > 0)
+    {
+        // append_suffix 判定:
+        // 1) formatChatSingle が直前に成功 → pending_suffix (最優先・長さ不問)
+        // 2) フォールバック: n_tokens < n_past（全文再送と区別）
+        // 全文を誤って append すると会話が二重になるため、フラグ無しでは厳しめに。
+        const bool flagged = pending_suffix;
+        const bool likely_suffix = flagged || (n_tokens < nc->n_past);
+        nc->expect_append_suffix = false; // 一回限り
+        if (likely_suffix && nc->n_past + n_tokens <= nc->n_ctx)
+        {
+            cache_path = "append_suffix";
+            prefill_from = 0;
+            LOGI("nativeComplete: append_suffix n_past=%d n_new=%d flagged=%d hybrid=%d",
+                 nc->n_past, n_tokens, flagged ? 1 : 0, nc->is_hybrid_memory ? 1 : 0);
+        }
+        else if (likely_suffix)
+        {
+            LOGW("nativeComplete: append_suffix would overflow (n_past=%d n_new=%d n_ctx=%d), full clear",
+                 nc->n_past, n_tokens, nc->n_ctx);
+            llama_memory_clear(llama_get_memory(nc->ctx), true);
             nc->n_past = 0;
             nc->session_tokens.clear();
             nc->session_prefix_valid = false;
             cache_path = "full";
             prefill_from = 0;
-            common = 0;
+        }
+        else
+        {
+            // 全文再送とみなす (common=0 のフルプロンプト)
+            LOGI("nativeComplete: common=0 full prompt (n_tokens=%d n_past=%d), full clear",
+                 n_tokens, nc->n_past);
+            llama_memory_clear(llama_get_memory(nc->ctx), true);
+            nc->n_past = 0;
+            nc->session_tokens.clear();
+            nc->session_prefix_valid = false;
+            cache_path = "full";
+            prefill_from = 0;
         }
     }
-    else if (common == 0 && nc->n_past > 0 && n_tokens > 0 && n_tokens < nc->n_past)
+    else if (common == 0 && nc->n_past >  0)
     {
-        // formatChatSingle の差分 / media 後の追記（hybrid の本命）
-        cache_path = "append_suffix";
-        prefill_from = 0;
-    }
-    else if (common == 0 && nc->n_past > 0)
-    {
-        // 全文再送とみなし full clear
+        nc->expect_append_suffix = false;
+        // n_tokens==0 など異常。全文再送とみなし full clear
         llama_memory_clear(llama_get_memory(nc->ctx), true);
         nc->n_past = 0;
         nc->session_tokens.clear();
         nc->session_prefix_valid = false;
         cache_path = "full";
         prefill_from = 0;
+    }
+    else
+    {
+        nc->expect_append_suffix = false;
     }
 
     // プロンプトがコンテキストに収まらない場合は先にシフト/クリア
@@ -1640,18 +1698,21 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeComplete(
     // session_tokens 更新
     if (std::string(cache_path) == "append_suffix")
     {
+        // 差分追記: 既存 prefix が信頼できるときだけ末尾に足す。
+        // media 後など valid=false のときは触らず、次の full で再構築させる。
         if (nc->session_prefix_valid)
         {
-            nc->session_tokens.resize(n_past_at_prefill_start);
+            nc->session_tokens.resize(static_cast<size_t>(n_past_at_prefill_start));
             const int added = nc->n_past - n_past_at_prefill_start;
             for (int i = 0; i < added && (prefill_from + i) < n_tokens; ++i)
-                nc->session_tokens.push_back(tokens[prefill_from + i]);
+                nc->session_tokens.push_back(tokens[static_cast<size_t>(prefill_from + i)]);
+            // 生成ループがさらに push するので、ここでの size は prefill 後位置と一致
         }
     }
     else if (nc->n_past <= n_tokens)
     {
-        // full / append / rewind: session は今回の prompt 先頭から
-        nc->session_tokens.assign(tokens.begin(), tokens.begin() + nc->n_past);
+        // full / append / rewind / exact: session は今回の prompt 先頭から
+        nc->session_tokens.assign(tokens.begin(), tokens.begin() + static_cast<size_t>(nc->n_past));
         nc->session_prefix_valid = true;
     }
     else
@@ -2120,24 +2181,21 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeFormatChatSingle(
         past_key.push_back('|');
         past_key.append(chat_template);
 
-        std::string fmt_past;
-        if (nc->cached_fmt_past_key == past_key && !nc->cached_fmt_past.empty())
-        {
-            fmt_past = nc->cached_fmt_past;
-        }
-        else
-        {
-            common_chat_templates_inputs inputs_past;
-            inputs_past.messages = past;
-            inputs_past.add_generation_prompt = false;
-            inputs_past.use_jinja = use_jinja_b;
-            inputs_past.enable_thinking = enable_thinking_b;
-            inputs_past.now = std::chrono::system_clock::now();
-            common_chat_params params_past = common_chat_templates_apply(tmpls_raw, inputs_past);
-            fmt_past = params_past.prompt.str();
-            nc->cached_fmt_past_key = past_key;
-            nc->cached_fmt_past = fmt_past;
-        }
+        // past/all は必ず同一 now で apply する。
+        // キャッシュ済み fmt_past を流用すると日時埋め込みテンプレで接頭辞不一致になる
+        // (実機 logcat: Qwen3.5-2B past=315 all=371 → 毎回 full prefill)。
+        const auto now_tp = std::chrono::system_clock::now();
+
+        common_chat_templates_inputs inputs_past;
+        inputs_past.messages = past;
+        inputs_past.add_generation_prompt = false;
+        inputs_past.use_jinja = use_jinja_b;
+        inputs_past.enable_thinking = enable_thinking_b;
+        inputs_past.now = now_tp;
+        common_chat_params params_past = common_chat_templates_apply(tmpls_raw, inputs_past);
+        const std::string fmt_past = params_past.prompt.str();
+        nc->cached_fmt_past_key = past_key;
+        nc->cached_fmt_past = fmt_past;
 
         std::vector<common_chat_msg> all = past;
         all.push_back(neu);
@@ -2146,7 +2204,7 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeFormatChatSingle(
         inputs_all.add_generation_prompt = add_generation_prompt != JNI_FALSE;
         inputs_all.use_jinja = use_jinja_b;
         inputs_all.enable_thinking = enable_thinking_b;
-        inputs_all.now = std::chrono::system_clock::now();
+        inputs_all.now = now_tp;
         common_chat_params params_all = common_chat_templates_apply(tmpls_raw, inputs_all);
         const std::string fmt_all = params_all.prompt.str();
 
@@ -2158,13 +2216,36 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeFormatChatSingle(
         }
         else
         {
-            // プレフィックス不一致時は full を返すと Path A が壊れるので空に倒す
-            LOGE("nativeFormatChatSingle: prefix mismatch past=%zu all=%zu",
-                 fmt_past.size(), fmt_all.size());
+            // Qwen3.x 等: assistant 終端や thinking で past 末尾だけ食い違うことがある。
+            // LCP が past の 90% 以上なら all の残りを suffix にする (hybrid の full より安い)。
+            size_t lcp = 0;
+            const size_t lim = std::min(fmt_past.size(), fmt_all.size());
+            while (lcp < lim && fmt_past[lcp] == fmt_all[lcp])
+                ++lcp;
+            const size_t min_lcp = fmt_past.empty() ? 0 : (fmt_past.size() * 9 / 10);
+            if (lcp >= min_lcp && lcp < fmt_all.size())
+            {
+                suffix = fmt_all.substr(lcp);
+                LOGW("nativeFormatChatSingle: soft LCP suffix lcp=%zu past=%zu all=%zu suffix=%zu",
+                     lcp, fmt_past.size(), fmt_all.size(), suffix.size());
+            }
+            else
+            {
+                LOGE("nativeFormatChatSingle: prefix mismatch past=%zu all=%zu lcp=%zu (need>=%zu)",
+                     fmt_past.size(), fmt_all.size(), lcp, min_lcp);
+                return env->NewStringUTF("");
+            }
+        }
+
+        if (suffix.empty())
+        {
+            LOGW("nativeFormatChatSingle: empty suffix");
             return env->NewStringUTF("");
         }
 
-        LOGI("nativeFormatChatSingle: thinking=%d suffix_len=%zu past_len=%zu all_len=%zu",
+        // 次の nativeComplete で確実に append_suffix にする
+        nc->expect_append_suffix = true;
+        LOGI("nativeFormatChatSingle: thinking=%d suffix_len=%zu past_len=%zu all_len=%zu expect_append=1",
              enable_thinking != JNI_FALSE, suffix.size(), fmt_past.size(), fmt_all.size());
         return utf8_to_jstring(env, suffix);
     }

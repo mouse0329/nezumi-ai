@@ -1257,6 +1257,7 @@ class ChatViewModel(
             val loaded = meterLoadedModelName
             val loadedIsGguf = loaded != null && isGgufEngineModel(loaded)
             if (loadedIsGguf) {
+                invalidateGgufKvCacheTracking("session change $previousSessionId → $sessionId")
                 viewModelScope.launch(Dispatchers.IO) {
                     runCatching { ModelManager.getInstance(appContext).clearKvCache() }
                         .onFailure { Log.w(TAG, "clearKvCache on session change failed", it) }
@@ -1406,6 +1407,7 @@ class ChatViewModel(
         //   Thinking トグルが実際に切り替わったタイミングで KV キャッシュをクリアする。
         val effectiveChanged = previousDisabled != disabled || previousOverride == disabled
         if (effectiveChanged) {
+            invalidateGgufKvCacheTracking("thinking toggle")
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { ModelManager.getInstance(appContext).clearKvCache() }
                     .onFailure { Log.w(TAG, "clearKvCache on thinking toggle failed", it) }
@@ -2053,6 +2055,7 @@ class ChatViewModel(
                 // プロンプト内容は applyVariantSelection ・ 新規バリアント選択によって自動的に
                 // 「今選択中の応答だけ」を履歴に含む形で再構築される。
                 withContext(Dispatchers.IO) {
+                    invalidateGgufKvCacheTracking("regenerate")
                     runCatching { requireModelManager().clearKvCache() }
                         .onFailure { Log.w(TAG, "clearKvCache after regenerate failed", it) }
                     chatSessionCoordinator.touchSession(sessionId)
@@ -2136,11 +2139,25 @@ class ChatViewModel(
     internal var _pendingAssistantVariantSpec: AssistantVariantSpec? = null
 
     /**
-     * GGUF KV Path A 用。同一 session で formatChatSingle に寄せるため、
-     * 前回フル render したメッセージ本数を覚える。
+     * GGUF KV Path A / append_suffix 用。
+     * 同一 session で formatChatSingle に寄せるため、前回 render したメッセージ本数を覚える。
+     * KV を明示クリアしたときは必ず invalidateGgufKvCacheTracking() すること。
+     * そうしないと native が n_past=0 なのに suffix だけ送って履歴が消える。
      */
     @Volatile private var ggufKvCacheSessionId: Long? = null
     @Volatile private var ggufKvCacheMsgCount: Int = 0
+
+    /** KV クリアと対で呼ぶ。formatChatSingle が空キャッシュに suffix を送るのを防ぐ。 */
+    internal fun invalidateGgufKvCacheTracking(reason: String = "") {
+        if (ggufKvCacheSessionId != null || ggufKvCacheMsgCount != 0) {
+            Log.d(
+                TAG,
+                "PROMPT_BUILD: invalidate ggufKv tracking (was sess=$ggufKvCacheSessionId count=$ggufKvCacheMsgCount) $reason"
+            )
+        }
+        ggufKvCacheSessionId = null
+        ggufKvCacheMsgCount = 0
+    }
 
     private suspend fun revokePromptFromMessageInternal(
         sessionId: Long,
@@ -2171,6 +2188,7 @@ class ChatViewModel(
             }
             messageRepository.deleteMessageById(msg.id)
         }
+        invalidateGgufKvCacheTracking("revoke")
         runCatching { requireModelManager().clearKvCache() }
             .onFailure { Log.w(TAG, "clearKvCache after revoke failed", it) }
         chatSessionCoordinator.touchSession(sessionId)
@@ -2995,75 +3013,126 @@ class ChatViewModel(
         // Tool calling should not suppress GGUF thinking directives such as Qwen /think.
         val enableThinkingForPrompt = config.enableThinking
         // llama.cpp common_chat_format_single に寄せる:
-        // 同一 session・ツール無し・末尾が user で、前回よりメッセージが増えているとき差分だけ渡す。
-        // 1ターン目は user のみ (count=1)、2ターン目は user+assistant+user (count=3) なので、
-        // +1 固定では一致しない。
+        // 同一 session・末尾が user で、前回よりメッセージが増えているとき差分だけ渡す。
+        // ツール定義付きフル render はテンプレが変わるため formatChatSingle 不可。
+        // 画像: 今ターンの user に画像が無ければ試す（過去画像は既に KV に乗っている想定で
+        // append_suffix リサイクルを優先。media 直後は native 側 session_prefix_valid=false でも
+        // expect_append_suffix フラグで追記できる）。
+        val lastUserHasImage = messages.lastOrNull()?.let { !it.imageUri.isNullOrEmpty() } == true
+        val historyHasToolPayload = messages.any { !it.toolResultsJson.isNullOrBlank() }
         val canFormatSingle = isGgufEngine &&
             !config.enableToolCalling &&
+            !historyHasToolPayload &&
             regeneratingParentId == null &&
             ggufKvCacheSessionId == sessionId &&
             ggufKvCacheMsgCount > 0 &&
             messages.size > ggufKvCacheMsgCount &&
             messages.lastOrNull()?.role == "user" &&
-            messages.none { !it.imageUri.isNullOrEmpty() }
+            !lastUserHasImage
         if (isGgufEngine) {
             Log.d(
                 TAG,
                 "PROMPT_BUILD: formatSingle check session=$sessionId cacheSess=$ggufKvCacheSessionId " +
                     "cacheCount=$ggufKvCacheMsgCount msgCount=${messages.size} " +
-                    "can=$canFormatSingle tools=${config.enableToolCalling}"
+                    "can=$canFormatSingle tools=${config.enableToolCalling} " +
+                    "lastImg=$lastUserHasImage histTool=$historyHasToolPayload"
             )
         }
         val fullPrompt = if (canFormatSingle) {
+            // Qwen3.5: native dual-apply は past/all 接頭辞が一致しない (lcp≈59/1409)。
+            // 推論と同じ buildPromptFromMessages で past/full を作り差分を取る。
+            // past 側は末尾が assistant 完了後なのに add_gen で付く
+            // "<|im_start|>assistant\n" を剥がしてから比較する。
             val pastMsgs = messages.dropLast(1)
             val lastUser = messages.last()
-            val pastJson = buildGgufOpenAiPayloadJson(
+            val pastPromptRaw = buildPromptFromMessages(
                 messages = pastMsgs,
-                systemPrompt = appendMemoryBlockToSystemPrompt(getActiveSystemPrompt(), memoryBlock),
-                sanitizer = makeSanitizer(isGgufEngine, currentTurnMessageId)
+                isGgufEngine = isGgufEngine,
+                engineModelName = engineModelName,
+                enableThinking = enableThinkingForPrompt,
+                enableToolCalling = config.enableToolCalling,
+                currentTurnMessageId = currentTurnMessageId,
+                memoryBlock = memoryBlock
             )
-            // 1ターン目の full 経路と同じテンプレ選択に揃える
-            // (user Jinja が無ければ GGUF 内蔵 = null)
-            val userTemplate = runCatching {
-                PromptTemplateStore.resolveTemplate(appContext, engineModelName)
-            }.getOrNull()?.takeIf { it.isNotBlank() }
-            val suffix = runCatching {
-                requireModelManager().formatGgufChatSingle(
-                    pastMessagesJson = pastJson,
-                    newRole = "user",
-                    newContent = makeSanitizer(isGgufEngine, currentTurnMessageId)(lastUser),
-                    addGenerationPrompt = true,
-                    chatTemplate = userTemplate,
-                    enableThinking = enableThinkingForPrompt
-                )
-            }.getOrNull()
-            if (!suffix.isNullOrBlank()) {
-                val preview = suffix.replace("\n", "\\n").take(80)
+            val allPrompt = buildPromptFromMessages(
+                messages = messages,
+                isGgufEngine = isGgufEngine,
+                engineModelName = engineModelName,
+                enableThinking = enableThinkingForPrompt,
+                enableToolCalling = config.enableToolCalling,
+                currentTurnMessageId = currentTurnMessageId,
+                memoryBlock = memoryBlock
+            )
+            val trailingAssistantOpens = listOf(
+                "<|im_start|>assistant\n",
+                "<|im_start|>assistant\r\n",
+                "<|start_header_id|>assistant<|end_header_id|>\n\n"
+            )
+            var pastPrompt = pastPromptRaw
+            for (marker in trailingAssistantOpens) {
+                if (pastPrompt.endsWith(marker)) {
+                    pastPrompt = pastPrompt.removeSuffix(marker)
+                    break
+                }
+            }
+            val lcp = pastPrompt.commonPrefixWith(allPrompt).length
+            val minLcp = if (pastPrompt.isEmpty()) 0 else (pastPrompt.length * 9 / 10)
+            val samePathSuffix = when {
+                allPrompt.startsWith(pastPrompt) && allPrompt.length > pastPrompt.length ->
+                    allPrompt.substring(pastPrompt.length)
+                lcp >= minLcp && lcp < allPrompt.length ->
+                    allPrompt.substring(lcp)
+                else -> null
+            }
+            if (!samePathSuffix.isNullOrBlank()) {
+                val preview = samePathSuffix.replace("\n", "\\n").take(80)
                 Log.i(
                     TAG,
-                    "PROMPT_BUILD: formatChatSingle Path A suffixLen=${suffix.length} " +
-                        "pastMsgs=${pastMsgs.size} session=$sessionId thinking=$enableThinkingForPrompt " +
-                        "preview=$preview"
+                    "PROMPT_BUILD: samePath suffixLen=${samePathSuffix.length} lcp=$lcp " +
+                        "pastLen=${pastPrompt.length} allLen=${allPrompt.length} " +
+                        "pastMsgs=${pastMsgs.size} session=$sessionId preview=$preview"
                 )
                 ggufKvCacheMsgCount = messages.size
-                suffix
+                "\u0001NEZUMI_APPEND_SUFFIX\u0001$samePathSuffix"
             } else {
-                Log.w(TAG, "PROMPT_BUILD: formatChatSingle empty, full render fallback")
-                ggufKvCacheSessionId = null
-                ggufKvCacheMsgCount = 0
-                buildPromptFromMessages(
-                    messages = messages,
-                    isGgufEngine = isGgufEngine,
-                    engineModelName = engineModelName,
-                    enableThinking = enableThinkingForPrompt,
-                    enableToolCalling = config.enableToolCalling,
-                    currentTurnMessageId = currentTurnMessageId,
-                    memoryBlock = memoryBlock
-                ).also {
-                    if (isGgufEngine) {
-                        ggufKvCacheSessionId = sessionId
-                        ggufKvCacheMsgCount = messages.size
-                    }
+                Log.w(
+                    TAG,
+                    "PROMPT_BUILD: samePath fail lcp=$lcp pastLen=${pastPrompt.length} " +
+                        "allLen=${allPrompt.length} need>=$minLcp — try native / full"
+                )
+                val pastJson = buildGgufOpenAiPayloadJson(
+                    messages = pastMsgs,
+                    systemPrompt = appendMemoryBlockToSystemPrompt(getActiveSystemPrompt(), memoryBlock),
+                    sanitizer = makeSanitizer(isGgufEngine, currentTurnMessageId)
+                )
+                val userTemplate = runCatching {
+                    PromptTemplateStore.resolveTemplate(appContext, engineModelName)
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                val nativeSuffix = runCatching {
+                    requireModelManager().formatGgufChatSingle(
+                        pastMessagesJson = pastJson,
+                        newRole = "user",
+                        newContent = makeSanitizer(isGgufEngine, currentTurnMessageId)(lastUser),
+                        addGenerationPrompt = true,
+                        chatTemplate = userTemplate,
+                        enableThinking = enableThinkingForPrompt
+                    )
+                }.getOrNull()
+                if (!nativeSuffix.isNullOrBlank()) {
+                    Log.i(TAG, "PROMPT_BUILD: native formatChatSingle suffixLen=${nativeSuffix.length}")
+                    ggufKvCacheMsgCount = messages.size
+                    nativeSuffix
+                } else {
+                    // 最終手段: Qwen 系の定型差分 (生成済み assistant を閉じて新 user を開く)
+                    val content = makeSanitizer(isGgufEngine, currentTurnMessageId)(lastUser)
+                    val qwenSuffix =
+                        "<|im_end|>\n<|im_start|>user\n$content<|im_end|>\n<|im_start|>assistant\n"
+                    Log.w(
+                        TAG,
+                        "PROMPT_BUILD: Qwen-style suffix fallback len=${qwenSuffix.length}"
+                    )
+                    ggufKvCacheMsgCount = messages.size
+                    "\u0001NEZUMI_APPEND_SUFFIX\u0001$qwenSuffix"
                 }
             }
         } else {
@@ -3076,10 +3145,11 @@ class ChatViewModel(
                 currentTurnMessageId = currentTurnMessageId,
                 memoryBlock = memoryBlock
             ).also {
-                if (isGgufEngine && !config.enableToolCalling && regeneratingParentId == null) {
+                // 再生成・ツール履歴があるとき以外は追跡を更新し、次ターンの formatChatSingle を狙う
+                if (isGgufEngine && regeneratingParentId == null && !historyHasToolPayload) {
                     ggufKvCacheSessionId = sessionId
                     ggufKvCacheMsgCount = messages.size
-                } else {
+                } else if (regeneratingParentId != null || historyHasToolPayload) {
                     ggufKvCacheSessionId = null
                     ggufKvCacheMsgCount = 0
                 }

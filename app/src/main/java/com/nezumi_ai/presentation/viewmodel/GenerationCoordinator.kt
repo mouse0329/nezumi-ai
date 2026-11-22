@@ -1638,6 +1638,8 @@ internal class GenerationCoordinator(
  // 停止直後はネイティブ KV に途中トークンが残っているため、
                 //   次回推論開始前に必ずクリアさせる。実際のクリアは stopGenerationInternal
                 //   と、次回 inference へのエントリで二重に守られる。
+                //   ViewModel 側の formatChatSingle 追跡も無効化しないと、空 KV に suffix だけ送る。
+                vm.invalidateGgufKvCacheTracking("cancel/forceClear")
                 runCatching { vm.requireModelManager().requestForceClearBeforeNextInference() }
                     .onFailure { Log.w(ChatViewModel.TAG, "requestForceClearBeforeNextInference (on cancel) failed", it) }
                 Log.d(ChatViewModel.TAG, "Generation cancelled: ${t.message}")

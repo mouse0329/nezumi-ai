@@ -272,6 +272,12 @@ object LlamaBridge {
         enableThinking: Boolean
     ): String
 
+    /**
+     * 次の nativeComplete を append_suffix として扱うフラグ。
+     * Kotlin が buildPromptFromMessages 同一経路で差分を作ったときに立てる。
+     */
+    external fun nativeSetExpectAppendSuffix(ctx: Long, expect: Boolean)
+
     /** GGUF チャットテンプレートが利用可能かどうか。 */
     external fun nativeHasGgufChatTemplate(ctx: Long): Boolean
     external fun nativeHasExplicitChatTemplate(ctx: Long): Boolean
