@@ -332,6 +332,14 @@ class GgufInferenceService : Service() {
             return intArrayOf(info.first, info.second)
         }
 
+        override fun getGgufLastKvCacheInfo(): IntArray? {
+            val info = ggufEngine.getLastKvCacheInfo() ?: return null
+            return intArrayOf(info.first, if (info.second) 1 else 0)
+        }
+
+        override fun getGgufLastKvCachePath(): String? =
+            ggufEngine.getLastKvCacheInfo()?.third
+
         override fun countGgufPromptTokens(text: String?): Int =
             if (text.isNullOrEmpty()) -1 else ggufEngine.countPromptTokens(text) ?: -1
 

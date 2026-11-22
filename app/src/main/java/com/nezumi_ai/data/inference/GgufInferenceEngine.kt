@@ -584,6 +584,16 @@ class GgufInferenceEngine(
     }
 
     /**
+     * 直近 prefill の KV 再利用情報。
+     * @return Triple(reusedTokens, reused, path)
+     */
+    fun getLastKvCacheInfo(): Triple<Int, Boolean, String>? {
+        val ctx = llamaCppCtx ?: return null
+        if (!ctx.isValid) return null
+        return ctx.getLastKvCacheInfo()
+    }
+
+    /**
      * テキストを実トークナイザでトークナイズしてトークン数だけを返す。
      * メーター更新 (送信前の推定) 用。未ロード時は null。
      */

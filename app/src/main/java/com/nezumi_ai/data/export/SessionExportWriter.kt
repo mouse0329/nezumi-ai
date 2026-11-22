@@ -120,6 +120,10 @@ object SessionExportWriter {
         m.generationTps?.let { obj.put("generationTps", it.toDouble()) }
         m.generationTimeMs?.let { obj.put("generationTimeMs", it) }
         m.ttftMs?.let { obj.put("ttftMs", it) }
+        m.promptTokens?.let { obj.put("promptTokens", it) }
+        m.completionTokens?.let { obj.put("completionTokens", it) }
+        m.promptTimeMs?.let { obj.put("promptTimeMs", it) }
+        m.kvCacheReused?.let { obj.put("kvCacheReused", it) }
         m.parentUserMessageId?.let { obj.put("parentUserMessageId", it) }
         if (m.variantIndex != 0) obj.put("variantIndex", m.variantIndex)
 

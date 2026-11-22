@@ -912,6 +912,15 @@ class ModelManager(
         else -> null
     }
 
+    /**
+     * 直近 prefill の KV 再利用情報 (GGUF のみ)。
+     * @return Triple(reusedTokens, reused, path) — path は "full"/"append"/... 。
+     */
+    fun getLastKvCacheInfoSync(): Triple<Int, Boolean, String>? = when (val engine = activeEngine) {
+        is RemoteGgufInferenceEngine -> engine.getLastKvCacheInfoSync()
+        else -> null
+    }
+
     /** テキストを実トークナイザでトークナイズしてトークン数だけを返す (GGUF のみ)。未取得時は null。 */
     fun countPromptTokensSync(text: String): Int? =
         (activeEngine as? RemoteGgufInferenceEngine)?.countPromptTokensSync(text)

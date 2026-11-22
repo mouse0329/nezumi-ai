@@ -259,6 +259,8 @@ class LiteRtEngineService : Service() {
 
         override fun getGgufPastTokenCount(): Int = -1
         override fun getGgufLastPromptTokenInfo(): IntArray? = null
+        override fun getGgufLastKvCacheInfo(): IntArray? = null
+        override fun getGgufLastKvCachePath(): String? = null
         override fun countGgufPromptTokens(text: String?): Int = -1
 
         // ─── LiteRT-LM 固有 ──────────────────────────────────────

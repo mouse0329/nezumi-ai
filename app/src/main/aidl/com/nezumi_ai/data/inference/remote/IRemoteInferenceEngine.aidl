@@ -88,6 +88,15 @@ interface IRemoteInferenceEngine {
     int[] getGgufLastPromptTokenInfo();
 
     /**
+     * 直近 prefill の KV 再利用情報 [reusedTokens, reusedFlag]。
+     * reusedFlag: 1=再利用あり, 0=フル prefill。未推論時は null。
+     */
+    int[] getGgufLastKvCacheInfo();
+
+    /** 直近 prefill の cache path ("full" / "append" / ...)。未推論時は null。 */
+    String getGgufLastKvCachePath();
+
+    /**
      * テキストを実トークナイザでトークナイズしてトークン数だけを返す。
      * プロンプト評価はしないので軽い。失敗時・未ロード時は -1。
      */

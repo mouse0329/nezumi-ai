@@ -111,6 +111,10 @@ object SessionImportReader {
             val generationTps = if (mObj.has("generationTps")) mObj.optDouble("generationTps").toFloat() else null
             val generationTimeMs = if (mObj.has("generationTimeMs")) mObj.optLong("generationTimeMs") else null
             val ttftMs = if (mObj.has("ttftMs")) mObj.optLong("ttftMs") else null
+            val promptTokens = if (mObj.has("promptTokens")) mObj.optInt("promptTokens") else null
+            val completionTokens = if (mObj.has("completionTokens")) mObj.optInt("completionTokens") else null
+            val promptTimeMs = if (mObj.has("promptTimeMs")) mObj.optLong("promptTimeMs") else null
+            val kvCacheReused = if (mObj.has("kvCacheReused")) mObj.optBoolean("kvCacheReused") else null
             val variantIndex = mObj.optInt("variantIndex", 0)
             val oldParent = if (mObj.has("parentUserMessageId")) mObj.optLong("parentUserMessageId") else null
 
@@ -136,6 +140,10 @@ object SessionImportReader {
                 generationTps = generationTps,
                 generationTimeMs = generationTimeMs,
                 ttftMs = ttftMs,
+                promptTokens = promptTokens,
+                completionTokens = completionTokens,
+                promptTimeMs = promptTimeMs,
+                kvCacheReused = kvCacheReused,
                 parentUserMessageId = null,
                 variantIndex = variantIndex
             )

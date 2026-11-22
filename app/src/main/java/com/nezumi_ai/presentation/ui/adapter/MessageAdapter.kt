@@ -462,6 +462,10 @@ class MessageAdapter(
                 oldItem.generationTps == newItem.generationTps &&
                 oldItem.generationTimeMs == newItem.generationTimeMs &&
                 oldItem.ttftMs == newItem.ttftMs &&
+                oldItem.promptTokens == newItem.promptTokens &&
+                oldItem.completionTokens == newItem.completionTokens &&
+                oldItem.promptTimeMs == newItem.promptTimeMs &&
+                oldItem.kvCacheReused == newItem.kvCacheReused &&
                 oldItem.toolResultsJson == newItem.toolResultsJson
         }
     }

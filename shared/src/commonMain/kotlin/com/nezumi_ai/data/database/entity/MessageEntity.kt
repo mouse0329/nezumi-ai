@@ -41,6 +41,17 @@ data class MessageEntity(
     val generationTimeMs: Long? = null,
  /** 新: 送信〜最初の出力トークン到達までの時間 (ms)。TTFT = Time To First Token */
     val ttftMs: Long? = null,
+    /** 直近推論のプロンプト (prefill) トークン数。null = 未計測 */
+    val promptTokens: Int? = null,
+    /** 直近推論の生成 (decode) トークン数。null = 未計測 */
+    val completionTokens: Int? = null,
+    /** プロンプト評価にかかった時間 (ms)。null = 未計測 */
+    val promptTimeMs: Long? = null,
+    /**
+     * KV キャッシュが効いたか (接頭辞再利用 / conversation reuse)。
+     * null = 不明、true = 再利用あり、false = フル prefill。
+     */
+    val kvCacheReused: Boolean? = null,
     /**
  * 応答バリアント機能:
      * assistant ロールのメッセージのすぐ前の user メッセージの id。同じ parent を共有する

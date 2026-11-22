@@ -194,6 +194,19 @@ class RemoteGgufInferenceEngine(
     }
 
     /**
+     * 直近 prefill の KV 再利用情報。
+     * @return Triple(reusedTokens, reused, path)
+     */
+    fun getLastKvCacheInfoSync(): Triple<Int, Boolean, String>? = runBlocking(Dispatchers.IO) {
+        runCatching {
+            val arr = connection.getService().ggufLastKvCacheInfo ?: return@runCatching null
+            if (arr.size < 2) return@runCatching null
+            val path = connection.getService().ggufLastKvCachePath ?: "full"
+            Triple(arr[0], arr[1] != 0, path)
+        }.getOrNull()
+    }
+
+    /**
      * テキストを実トークナイザでトークナイズしてトークン数だけを返す。
      * メーター更新 (送信前の推定) 用。未取得時は null。
      */

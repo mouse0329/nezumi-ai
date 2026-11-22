@@ -77,7 +77,11 @@ class MessageRepository(private val dao: MessageDao) {
         toolResultsJson: String? = null,
         generationTps: Float? = null,
         generationTimeMs: Long? = null,
-        ttftMs: Long? = null
+        ttftMs: Long? = null,
+        promptTokens: Int? = null,
+        completionTokens: Int? = null,
+        promptTimeMs: Long? = null,
+        kvCacheReused: Boolean? = null
     ) {
         updateMessageContentInternal(
             messageId = messageId,
@@ -88,7 +92,11 @@ class MessageRepository(private val dao: MessageDao) {
             toolResultsJson = toolResultsJson,
             generationTps = generationTps,
             generationTimeMs = generationTimeMs,
-            ttftMs = ttftMs
+            ttftMs = ttftMs,
+            promptTokens = promptTokens,
+            completionTokens = completionTokens,
+            promptTimeMs = promptTimeMs,
+            kvCacheReused = kvCacheReused
         )
     }
 
@@ -103,7 +111,11 @@ class MessageRepository(private val dao: MessageDao) {
         toolResultsJson: String? = null,
         generationTps: Float? = null,
         generationTimeMs: Long? = null,
-        ttftMs: Long? = null
+        ttftMs: Long? = null,
+        promptTokens: Int? = null,
+        completionTokens: Int? = null,
+        promptTimeMs: Long? = null,
+        kvCacheReused: Boolean? = null
     ) {
         updateMessageContentInternal(
             messageId = messageId,
@@ -114,7 +126,11 @@ class MessageRepository(private val dao: MessageDao) {
             toolResultsJson = toolResultsJson,
             generationTps = generationTps,
             generationTimeMs = generationTimeMs,
-            ttftMs = ttftMs
+            ttftMs = ttftMs,
+            promptTokens = promptTokens,
+            completionTokens = completionTokens,
+            promptTimeMs = promptTimeMs,
+            kvCacheReused = kvCacheReused
         )
     }
 
@@ -148,7 +164,11 @@ class MessageRepository(private val dao: MessageDao) {
         toolResultsJson: String?,
         generationTps: Float?,
         generationTimeMs: Long?,
-        ttftMs: Long? = null
+        ttftMs: Long? = null,
+        promptTokens: Int? = null,
+        completionTokens: Int? = null,
+        promptTimeMs: Long? = null,
+        kvCacheReused: Boolean? = null
     ) {
         try {
             CloudLog.d(
@@ -186,6 +206,10 @@ class MessageRepository(private val dao: MessageDao) {
                     generationTps = generationTps ?: current.generationTps,
                     generationTimeMs = generationTimeMs ?: current.generationTimeMs,
                     ttftMs = ttftMs ?: current.ttftMs,
+                    promptTokens = promptTokens ?: current.promptTokens,
+                    completionTokens = completionTokens ?: current.completionTokens,
+                    promptTimeMs = promptTimeMs ?: current.promptTimeMs,
+                    kvCacheReused = kvCacheReused ?: current.kvCacheReused,
                     timestamp = resolvedTimestamp
                 )
             )

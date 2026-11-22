@@ -172,6 +172,10 @@ struct NezumiLlamaCtx
     int n_past = 0;                       // KVキャッシュに書き込み済みのトークン数（位置オフセット）
     int32_t last_prompt_tokens = 0;       // 直近リクエストのプロンプトトークン数 (画像・音声含む)
     int32_t last_prompt_media_tokens = 0; // うち画像・音声のトークン数
+    // 直近 prefill の KV 再利用経路 ("full" / "exact" / "append" / "rewind" / "append_suffix" / "media")
+    std::string last_cache_path = "full";
+    // 再利用できたトークン数 (full なら 0、append/exact/rewind は prefill_from、append_suffix は n_past_before)
+    int32_t last_kv_reused_tokens = 0;
     bool context_shift_enabled = true;
 
     // ---- 計測用 (PERF ログ) ----
@@ -1592,6 +1596,12 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeComplete(
     // append_suffix: prefill_from=0 でも n_past は維持し、入力トークンを末尾に積む
     const int n_past_at_prefill_start = nc->n_past;
     const int n_prefill_tokens = n_tokens - prefill_from;
+    // UI / 計測向けに最終 path を記録 (shift 後の full も含む)
+    nc->last_cache_path = cache_path;
+    nc->last_kv_reused_tokens =
+        (std::string(cache_path) == "append_suffix")
+            ? n_past_at_prefill_start
+            : prefill_from;
     bool prefill_interrupted = false;
     int batch_idx = 0;
     for (int i = prefill_from; i < n_tokens; i += nc->n_batch, ++batch_idx)
@@ -1817,6 +1827,7 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeCompleteWithMedia(
 
     // コンテキストに収まるか確認（超過時はクリア）
     size_t total_pos = mtmd_helper_get_n_pos(chunks);
+    const int media_n_past_before = nc->n_past;
     if (nc->n_past + static_cast<int>(total_pos) > nc->n_ctx)
     {
         LOGW("nativeCompleteWithMedia: prompt+media too large, clearing KV cache");
@@ -1824,6 +1835,14 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeCompleteWithMedia(
         nc->n_past = 0;
         nc->session_tokens.clear();
         nc->session_prefix_valid = false;
+        nc->last_cache_path = "media";
+        nc->last_kv_reused_tokens = 0;
+    }
+    else
+    {
+        // メディア経路は session_prefix を無効化するが、n_past が残っていれば末尾追記扱い
+        nc->last_cache_path = "media";
+        nc->last_kv_reused_tokens = media_n_past_before;
     }
 
     // mtmd-cli eval_message と同じ評価。テキストは mtmd_helper_eval_chunk_single、
@@ -2336,6 +2355,45 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeGetLastPromptTokenInfo(
     jintArray result = env->NewIntArray(2);
     env->SetIntArrayRegion(result, 0, 2, values);
     return result;
+}
+
+/**
+ * 直近 prefill の KV 再利用情報。
+ * 戻り値: [再利用トークン数, path を短いコードで表した値は使わず path は別 API]。
+ * ここでは [reusedTokens, reusedFlag] を返す。
+ *   reusedFlag: 1 = 何らかの再利用あり (full 以外), 0 = フル prefill
+ *   reusedTokens: 再利用できたトークン数
+ */
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeGetLastKvCacheInfo(
+    JNIEnv *env,
+    jobject /* obj */,
+    jlong j_ctx)
+{
+    auto *nc = reinterpret_cast<NezumiLlamaCtx *>(j_ctx);
+    if (!nc || !nc->ctx)
+        return nullptr;
+    const bool reused = (nc->last_cache_path != "full");
+    jint values[2] = {
+        static_cast<jint>(nc->last_kv_reused_tokens),
+        reused ? 1 : 0,
+    };
+    jintArray result = env->NewIntArray(2);
+    env->SetIntArrayRegion(result, 0, 2, values);
+    return result;
+}
+
+/** 直近 prefill の cache path 文字列 ("full" / "append" / ...)。未初期化時は null。 */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeGetLastKvCachePath(
+    JNIEnv *env,
+    jobject /* obj */,
+    jlong j_ctx)
+{
+    auto *nc = reinterpret_cast<NezumiLlamaCtx *>(j_ctx);
+    if (!nc || !nc->ctx)
+        return nullptr;
+    return env->NewStringUTF(nc->last_cache_path.c_str());
 }
 
 /**

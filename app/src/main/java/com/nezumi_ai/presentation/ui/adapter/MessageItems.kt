@@ -34,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Slider
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -466,7 +467,8 @@ fun AiMessageItem(
             }
         }
 
-        // タイムスタンプ + t/s・TTFT (詳細トグルは廃止済み。有効な指標のみ常時表示)
+        // タイムスタンプ + t/s・TTFT。バッジタップで生成時点の詳細ダイアログを表示
+        var showPerfDetail by remember(message.id) { mutableStateOf(false) }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -503,9 +505,16 @@ fun AiMessageItem(
                             colorResource(R.color.border),
                             RoundedCornerShape(8.dp)
                         )
+                        .clickable { showPerfDetail = true }
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
+        }
+        if (showPerfDetail) {
+            GenerationPerfDetailDialog(
+                message = message,
+                onDismiss = { showPerfDetail = false }
+            )
         }
 
         // アクション行: copy / speak / variant-nav / regenerate (常時表示)
@@ -1013,6 +1022,67 @@ fun SelectableBubbleText(
 }
 
 // ─────────────────────────────────────────────────────────────
+// 生成詳細ダイアログ (速度バッジタップ)
+// ─────────────────────────────────────────────────────────────
+@Composable
+private fun GenerationPerfDetailDialog(
+    message: MessageEntity,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val lines = buildList {
+        message.generationTps?.takeIf { it > 0f }?.let {
+            add(context.getString(R.string.perf_detail_speed, it))
+        }
+        message.generationTimeMs?.takeIf { it > 0L }?.let {
+            add(context.getString(R.string.perf_detail_gen_time, formatGenerationTimePlain(it)))
+        }
+        message.ttftMs?.takeIf { it > 0L }?.let {
+            add(context.getString(R.string.perf_detail_ttft, formatTtftPlain(it)))
+        }
+        message.promptTokens?.takeIf { it > 0 }?.let {
+            add(context.getString(R.string.perf_detail_prompt_tokens, it))
+        }
+        message.completionTokens?.takeIf { it > 0 }?.let {
+            add(context.getString(R.string.perf_detail_completion_tokens, it))
+        }
+        // 消費トークン合計 (プロンプト + 生成)
+        val totalConsumed = listOfNotNull(message.promptTokens, message.completionTokens)
+            .takeIf { it.isNotEmpty() }
+            ?.sum()
+        totalConsumed?.takeIf { it > 0 }?.let {
+            add(context.getString(R.string.perf_detail_total_tokens, it))
+        }
+        message.promptTimeMs?.takeIf { it > 0L }?.let {
+            add(context.getString(R.string.perf_detail_prompt_time, formatTtftPlain(it)))
+        }
+        when (message.kvCacheReused) {
+            true -> add(context.getString(R.string.perf_detail_kv_reused_yes))
+            false -> add(context.getString(R.string.perf_detail_kv_reused_no))
+            null -> { /* 不明なら行を出さない */ }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.perf_detail_title)) },
+        text = {
+            Text(
+                text = if (lines.isEmpty()) {
+                    stringResource(R.string.perf_detail_empty)
+                } else {
+                    lines.joinToString("\n")
+                }
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.ok))
+            }
+        }
+    )
+}
+
+// ─────────────────────────────────────────────────────────────
 // 書式ヘルパー (旧 MessageAdapter と同一の表記)
 // ─────────────────────────────────────────────────────────────
 private fun formatGenerationTime(context: android.content.Context, ms: Long): String {
@@ -1026,8 +1096,21 @@ private fun formatGenerationTime(context: android.content.Context, ms: Long): St
     }
 }
 
+/** ダイアログ用: リソースに依存しない plain 書式 */
+private fun formatGenerationTimePlain(ms: Long): String {
+    return if (ms < 60_000L) {
+        "%.1fs".format(ms / 1000f)
+    } else {
+        val totalSeconds = ms / 1000
+        "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+    }
+}
+
 private fun formatTtft(ms: Long): String =
     if (ms < 1000L) "TTFT %dms".format(ms) else "TTFT %.2fs".format(ms / 1000f)
+
+private fun formatTtftPlain(ms: Long): String =
+    if (ms < 1000L) "%dms".format(ms) else "%.2fs".format(ms / 1000f)
 
 internal fun copyTextToClipboard(context: android.content.Context, text: String) {
     val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)

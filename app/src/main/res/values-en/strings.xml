@@ -107,6 +107,17 @@ Enjoy chatting with your AI!</string>
     <string name="revoke_prompt_none">Nothing to undo</string>
     <!-- Bug fix(#Meta-Row-Hierarchy): trigger label for expanding perf metrics (tps/TTFT) -->
     <string name="perf_detail_label">Details</string>
+    <string name="perf_detail_title">Generation details</string>
+    <string name="perf_detail_empty">No metrics for this response</string>
+    <string name="perf_detail_speed">Speed: %.1f tok/s</string>
+    <string name="perf_detail_gen_time">Generation time: %1$s</string>
+    <string name="perf_detail_ttft">TTFT: %1$s</string>
+    <string name="perf_detail_prompt_tokens">Prompt tokens: %1$d</string>
+    <string name="perf_detail_completion_tokens">Completion tokens: %1$d</string>
+    <string name="perf_detail_total_tokens">Total tokens used: %1$d</string>
+    <string name="perf_detail_prompt_time">Prompt eval: %1$s</string>
+    <string name="perf_detail_kv_reused_yes">KV cache: reused</string>
+    <string name="perf_detail_kv_reused_no">KV cache: full prefill</string>
     <string name="send_icon"></string>
     <string name="stop_icon">■</string>
     <string name="inference_title">Inference parameters</string>

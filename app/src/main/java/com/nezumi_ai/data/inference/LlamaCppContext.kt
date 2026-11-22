@@ -176,6 +176,18 @@ class LlamaCppContext(
     }
 
     /**
+     * 直近 prefill の KV 再利用情報。
+     * @return Triple(reusedTokens, reused, path) — path は "full"/"append"/... 。未初期化時は null。
+     */
+    fun getLastKvCacheInfo(): Triple<Int, Boolean, String>? {
+        if (ptr == 0L) return null
+        val values = LlamaBridge.nativeGetLastKvCacheInfo(ptr) ?: return null
+        if (values.size < 2) return null
+        val path = LlamaBridge.nativeGetLastKvCachePath(ptr) ?: "full"
+        return Triple(values[0], values[1] != 0, path)
+    }
+
+    /**
      * テキストを実トークナイザでトークナイズしてトークン数だけを返す。
      * プロンプト評価はしないので軽い。失敗時は -1。
      */

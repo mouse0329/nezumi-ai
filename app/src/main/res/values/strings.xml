@@ -102,6 +102,17 @@
     <string name="revoke_prompt_none">取り消せるプロンプトがありません</string>
     <!-- Bug fix(#Meta-Row-Hierarchy): 生成速度/TTFTなどの性能メタ情報を開閉するトリガーのラベル -->
     <string name="perf_detail_label">詳細</string>
+    <string name="perf_detail_title">生成詳細</string>
+    <string name="perf_detail_empty">この応答の計測データはありません</string>
+    <string name="perf_detail_speed">速度: %.1f tok/s</string>
+    <string name="perf_detail_gen_time">生成時間: %1$s</string>
+    <string name="perf_detail_ttft">TTFT: %1$s</string>
+    <string name="perf_detail_prompt_tokens">プロンプトトークン: %1$d</string>
+    <string name="perf_detail_completion_tokens">生成トークン: %1$d</string>
+    <string name="perf_detail_total_tokens">消費トークン合計: %1$d</string>
+    <string name="perf_detail_prompt_time">プロンプト評価: %1$s</string>
+    <string name="perf_detail_kv_reused_yes">KVキャッシュ: 再利用あり</string>
+    <string name="perf_detail_kv_reused_no">KVキャッシュ: フル評価</string>
     <string name="send_icon"></string>
     <string name="stop_icon">■</string>
     <string name="inference_title">推論パラメータ</string>

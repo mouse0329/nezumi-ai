@@ -1369,7 +1369,40 @@ internal class GenerationCoordinator(
             // 見かけ速度はオンデバイスの tok/s と意味が異なり誤解を招くため null を保存する。
             val finalTps = if (isCloudModelHere) null else (litertExactTps ?: tps)
 
-            Log.d(ChatViewModel.TAG, "Inference collection completed: hasPayload=$hasPayload, completeResponse.length=${completeResponse.length}, finalThinking=${!finalThinking.isNullOrEmpty()}, generationTimeMs=$generationTimeMs, tps=$tps finalTps=$finalTps")
+            // 生成詳細ダイアログ用: プロンプト/生成トークン・評価時間・KV 再利用の有無
+            val promptTokenInfo = runCatching { manager.getLastPromptTokenInfoSync() }.getOrNull()
+            val savedPromptTokens = promptTokenInfo?.first?.takeIf { it > 0 }
+                ?: if (isLiteRtEngineHere) {
+                    // LiteRT: prefill が getLastPromptTokenInfo 経由で取れない場合もある
+                    null
+                } else null
+            val savedCompletionTokens: Int? = when {
+                isCloudModelHere -> null
+                isLiteRtEngineHere -> litertExactDecodeTokens?.takeIf { it > 0 }
+                    ?: tokenCount.takeIf { it > 0f }?.toInt()
+                else -> {
+                    val native = manager.getLastGenerationTokenCount()
+                    native?.toInt()?.takeIf { it > 0 }
+                        ?: tokenCount.takeIf { it > 0f }?.toInt()
+                }
+            }
+            // promptTimeMs: TTFT から推定 (ストリーム開始〜最初の出力 = ほぼ prefill)
+            val savedPromptTimeMs: Long? = ttftMs?.takeIf { it > 0L }
+            // GGUF: native の last_cache_path から KV 再利用を直接取る
+            val kvInfo = runCatching { manager.getLastKvCacheInfoSync() }.getOrNull()
+            val savedKvCacheReused: Boolean? = when {
+                isCloudModelHere -> null
+                kvInfo != null -> kvInfo.second
+                else -> null
+            }
+
+            Log.d(
+                ChatViewModel.TAG,
+                "Inference collection completed: hasPayload=$hasPayload, completeResponse.length=${completeResponse.length}, " +
+                    "finalThinking=${!finalThinking.isNullOrEmpty()}, generationTimeMs=$generationTimeMs, " +
+                    "tps=$tps finalTps=$finalTps promptTokens=$savedPromptTokens completionTokens=$savedCompletionTokens " +
+                    "kvReused=$savedKvCacheReused kvPath=${kvInfo?.third} kvReusedTokens=${kvInfo?.first}"
+            )
 
             // コンテキストメーター正確化: 推論完了時点の KV 実測値 (画像・音声含む) で更新し、
             // セッションに永続化する (アプリ再起動後の復元用)。
@@ -1448,7 +1481,11 @@ internal class GenerationCoordinator(
                         toolResultsJson = finalToolResultsJson,
                         generationTps = finalTps,
                         generationTimeMs = generationTimeMs,
-                        ttftMs = ttftMs
+                        ttftMs = ttftMs,
+                        promptTokens = savedPromptTokens,
+                        completionTokens = savedCompletionTokens,
+                        promptTimeMs = savedPromptTimeMs,
+                        kvCacheReused = savedKvCacheReused
                     )
                     normalCompletionPersisted = true
                     if (!finalToolResultsJson.isNullOrBlank() && finalToolResultsJson != "[]") {

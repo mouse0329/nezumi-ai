@@ -142,6 +142,18 @@ object LlamaBridge {
     external fun nativeGetLastPromptTokenInfo(ctx: Long): IntArray?
 
     /**
+     * 直近 prefill の KV 再利用情報。
+     * 戻り値: [reusedTokens, reusedFlag] (reusedFlag: 1=再利用あり, 0=フル prefill)。未初期化時は null。
+     */
+    external fun nativeGetLastKvCacheInfo(ctx: Long): IntArray?
+
+    /**
+     * 直近 prefill の cache path ("full" / "exact" / "append" / "rewind" / "append_suffix" / "media")。
+     * 未初期化時は null。
+     */
+    external fun nativeGetLastKvCachePath(ctx: Long): String?
+
+    /**
      * テキストを実トークナイザでトークナイズし、トークン数だけを返す。
      * プロンプト評価は行わないため推論よりはるかに軽い。失敗時は -1。
      */
