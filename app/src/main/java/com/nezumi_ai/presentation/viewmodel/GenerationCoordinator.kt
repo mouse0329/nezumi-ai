@@ -1211,65 +1211,65 @@ internal class GenerationCoordinator(
 
             val completeResponse: String
             val finalThinking: String?
-            // 生成中と同じ splitter で raw を再分割する。sanitize は分割後にだけかける。
-            val finalParsed = Gemma4ThinkingParser.parse(
-                rawInput = rawForThinkParse(answerBuilder.toString()),
-                treatUnmarkedInputAsThinking = treatUnmarkedAsThinking(
-                    rawForThinkParse(answerBuilder.toString())
-                ),
-                preserveToolCallTags = true,
-                spec = markupSpec,
-            )
-            val previousThinkingForFinal =
-                lastGoodStreamThinking?.takeIf { lastGoodStreamContent.isNotBlank() }
-                    ?: lastStreamThinkingForFinal
-            val previousContentForFinal =
-                lastGoodStreamContent.takeIf { it.isNotBlank() }
-                    ?: lastStreamContentForFinal
-            val restoredMerged = ThinkingLeakSalvage.restoreSeparatedThinkingIfFinalMerged(
-                previousThinking = previousThinkingForFinal,
-                previousContent = previousContentForFinal,
-                newThinking = finalParsed.thinking,
-                newContent = finalParsed.answer,
-            )
-            val restored = ThinkingLeakSalvage.restoreUnmarkedAnswerIfNoThinkBoundary(
-                thinking = restoredMerged.first,
-                content = restoredMerged.second,
-                raw = rawForThinkParse(answerBuilder.toString()),
-                spec = markupSpec,
-                implicitPrefill = implicitThinkPrefill || promptOpenedThink,
-                keepUnmarkedAsThinking = config.enableThinking,
-            )
-            val deduped = ThinkingLeakSalvage.stripDuplicateThinkingFromContent(
-                thinking = restored.first,
-                content = restored.second,
-            )
-            // 完了時に再パース結果でストリーム表示を丸ごと差し替えない。
-            // 差分がある場合でもストリーム中に見えていた本文を優先し、ガクつきを防ぐ。
-            val streamedThinking = (
-                lastGoodStreamThinking?.takeIf { it.isNotBlank() }
-                    ?: lastStreamThinkingForFinal?.takeIf { it.isNotBlank() }
-                    ?: deduped.first
+                // 生成中と同じ splitter で raw を再分割する。sanitize は分割後にだけかける。
+                val finalParsed = Gemma4ThinkingParser.parse(
+                    rawInput = rawForThinkParse(answerBuilder.toString()),
+                    treatUnmarkedInputAsThinking = treatUnmarkedAsThinking(
+                        rawForThinkParse(answerBuilder.toString())
+                    ),
+                    preserveToolCallTags = true,
+                    spec = markupSpec,
                 )
-                ?.let { Gemma4ThinkingParser.sanitizeVisibleText(it) }
-                ?.ifBlank { null }
-            val streamedContent = lastGoodStreamContent.takeIf { it.isNotBlank() }
-                ?: lastStreamContentForFinal.takeIf { it.isNotBlank() }
-                ?: deduped.second
-            completeResponse = vm.sanitizeAssistantOutputForModel(
-                engineModelName = engineModelName,
-                text = Gemma4ThinkingParser.sanitizeVisibleText(
-                    if (config.enableThinking) streamedContent
-                    else vm.stripThinkSectionsForDisplay(streamedContent),
-                    preserveToolCallTags = true
-                ).ifBlank {
-                    // Thinking ON で思考側に本文相当が既にあるなら、空の本文へ
-                    // lastPersistedContent を埋め戻して重複表示しない。
-                    if (config.enableThinking && !streamedThinking.isNullOrBlank()) ""
-                    else lastPersistedContent
-                }
-            )
-            finalThinking = streamedThinking
+                val previousThinkingForFinal =
+                    lastGoodStreamThinking?.takeIf { lastGoodStreamContent.isNotBlank() }
+                        ?: lastStreamThinkingForFinal
+                val previousContentForFinal =
+                    lastGoodStreamContent.takeIf { it.isNotBlank() }
+                        ?: lastStreamContentForFinal
+                val restoredMerged = ThinkingLeakSalvage.restoreSeparatedThinkingIfFinalMerged(
+                    previousThinking = previousThinkingForFinal,
+                    previousContent = previousContentForFinal,
+                    newThinking = finalParsed.thinking,
+                    newContent = finalParsed.answer,
+                )
+                val restored = ThinkingLeakSalvage.restoreUnmarkedAnswerIfNoThinkBoundary(
+                    thinking = restoredMerged.first,
+                    content = restoredMerged.second,
+                    raw = rawForThinkParse(answerBuilder.toString()),
+                    spec = markupSpec,
+                    implicitPrefill = implicitThinkPrefill || promptOpenedThink,
+                    keepUnmarkedAsThinking = config.enableThinking,
+                )
+                val deduped = ThinkingLeakSalvage.stripDuplicateThinkingFromContent(
+                    thinking = restored.first,
+                    content = restored.second,
+                )
+                // 完了時に再パース結果でストリーム表示を丸ごと差し替えない。
+                // 差分がある場合でもストリーム中に見えていた本文を優先し、ガクつきを防ぐ。
+                val streamedThinking = (
+                    lastGoodStreamThinking?.takeIf { it.isNotBlank() }
+                        ?: lastStreamThinkingForFinal?.takeIf { it.isNotBlank() }
+                        ?: deduped.first
+                    )
+                    ?.let { Gemma4ThinkingParser.sanitizeVisibleText(it) }
+                    ?.ifBlank { null }
+                val streamedContent = lastGoodStreamContent.takeIf { it.isNotBlank() }
+                    ?: lastStreamContentForFinal.takeIf { it.isNotBlank() }
+                    ?: deduped.second
+                completeResponse = vm.sanitizeAssistantOutputForModel(
+                    engineModelName = engineModelName,
+                    text = Gemma4ThinkingParser.sanitizeVisibleText(
+                        if (config.enableThinking) streamedContent
+                        else vm.stripThinkSectionsForDisplay(streamedContent),
+                        preserveToolCallTags = true
+                    ).ifBlank {
+                        // Thinking ON で思考側に本文相当が既にあるなら、空の本文へ
+                        // lastPersistedContent を埋め戻して重複表示しない。
+                        if (config.enableThinking && !streamedThinking.isNullOrBlank()) ""
+                        else lastPersistedContent
+                    }
+                )
+                finalThinking = streamedThinking
             // 完了前の停止で、タグの無い途中出力を Thinking 枠へ入れない。
             val stoppedThinking = if (!collectionCancelledByUser) {
                 finalThinking
