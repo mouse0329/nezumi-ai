@@ -949,10 +949,6 @@ Used by the web page fetch tool to convert fetched HTML into Markdown. Version u
     <string name="settings_vision_threads">Vision encode threads</string>
     <string name="settings_vision_threads_default">Same as LLM</string>
     <string name="settings_vision_threads_desc">Maximum threads for multimodal projector (mtmd) image encoding. 0 uses the LLM n_threads. Default is 4. Helps prevent UI frame drops. Takes effect after model reload.</string>
-    <string name="settings_rope_base">RoPE frequency base</string>
-    <string name="settings_rope_base_hint">0 = use the GGUF value (same as llama.cpp). 500000 breaks Qwen3.5</string>
-    <string name="settings_rope_scale">RoPE frequency scale</string>
-    <string name="settings_rope_scale_hint">1.0 = default</string>
     <string name="settings_performance_optimization">Performance optimization</string>
     <string name="settings_mtp_title">MTP (speculative decoding)</string>
     <string name="settings_mtp_desc">Generate multiple tokens in parallel for higher speed (2-3x).</string>

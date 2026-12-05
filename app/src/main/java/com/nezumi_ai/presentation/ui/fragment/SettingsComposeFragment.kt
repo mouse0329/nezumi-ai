@@ -168,9 +168,6 @@ class SettingsComposeFragment : Fragment() {
     internal var llamaCppVisionThreads by mutableStateOf(4)
     internal var llamaCppKvUnified by mutableStateOf(true)
     internal var llamaCppNKeep by mutableStateOf(0)
-    internal var llamaCppRopeFreqBase by mutableStateOf(0.0f)
-    internal var llamaCppRopeFreqScale by mutableStateOf(1.0f)
-    internal var ropeFreqBaseInput by mutableStateOf("0.0")
     internal var memorySaveMode by mutableStateOf(MemorySaveMode.TOOL_ONLY.name)
     internal var chatHistoryLimit by mutableStateOf(30)
     internal var sdSteps by mutableStateOf(8)
@@ -836,8 +833,6 @@ class SettingsComposeFragment : Fragment() {
                     append(llamaCppVisionThreads); append('|')
                     append(llamaCppKvUnified); append('|')
                     append(llamaCppNKeep); append('|')
-                    append(llamaCppRopeFreqBase); append('|')
-                    append(llamaCppRopeFreqScale); append('|')
                     append(memorySaveMode); append('|')
                     append(chatHistoryLimit); append('|')
                     append(sdSteps); append('|')
@@ -1983,8 +1978,6 @@ class SettingsComposeFragment : Fragment() {
         llamaCppUBatchSize = d.llamaCppUBatchSize
         llamaCppKvUnified = d.llamaCppKvUnified
         llamaCppNKeep = d.llamaCppNKeep
-        llamaCppRopeFreqBase = d.llamaCppRopeFreqBase
-        llamaCppRopeFreqScale = d.llamaCppRopeFreqScale
     }
 
     /**
@@ -2016,8 +2009,6 @@ class SettingsComposeFragment : Fragment() {
             val batchSize = settingsRepository.getLlamaCppBatchSize()
             val uBatchSize = settingsRepository.getLlamaCppUBatchSize()
             val nKeep = settingsRepository.getLlamaCppNKeep()
-            val ropeFreqBase = settingsRepository.getLlamaCppRopeFreqBase()
-            val ropeFreqScale = settingsRepository.getLlamaCppRopeFreqScale()
             val historyLimit = settingsRepository.getChatHistoryLimit()
             contextWindowInput = contextWindow.toString()
             temperatureInput = config.temperature.toString()
@@ -2044,9 +2035,6 @@ class SettingsComposeFragment : Fragment() {
             llamaCppVisionThreads = PreferencesHelper.getLlamaCppVisionThreads(requireContext())
             llamaCppKvUnified = settingsRepository.getLlamaCppKvUnified()
             llamaCppNKeep = nKeep
-            llamaCppRopeFreqBase = ropeFreqBase
-            llamaCppRopeFreqScale = ropeFreqScale
-            ropeFreqBaseInput = String.format("%.1f", ropeFreqBase)
             chatHistoryLimit = historyLimit
             sdSteps = PreferencesHelper.getSdSteps(requireContext())
             sdCfg = PreferencesHelper.getSdCfg(requireContext())
@@ -2140,8 +2128,6 @@ class SettingsComposeFragment : Fragment() {
             backendType = backendType,
             backendTargetModel = "ALL"
         )
-        settingsRepository.updateLlamaCppRopeFreqBase(llamaCppRopeFreqBase)
-        settingsRepository.updateLlamaCppRopeFreqScale(llamaCppRopeFreqScale)
         settingsRepository.updatePreloadMemoryWarningThresholdPercent(preloadMemoryWarningThresholdPercent)
         settingsRepository.updateSpeculativeDecodingEnabled(speculativeDecodingEnabled)
         PreferencesHelper.setRequireMultimodal(requireContext(), requireMultimodal)
@@ -2158,8 +2144,6 @@ class SettingsComposeFragment : Fragment() {
         PreferencesHelper.setLlamaCppVisionThreads(requireContext(), llamaCppVisionThreads)
         settingsRepository.updateLlamaCppKvUnified(llamaCppKvUnified)
         settingsRepository.updateLlamaCppNKeep(llamaCppNKeep)
-        settingsRepository.updateLlamaCppRopeFreqBase(llamaCppRopeFreqBase)
-        settingsRepository.updateLlamaCppRopeFreqScale(llamaCppRopeFreqScale)
         settingsRepository.updateChatHistoryLimit(chatHistoryLimit)
         PreferencesHelper.setSdSteps(requireContext(), sdSteps)
         PreferencesHelper.setSdCfg(requireContext(), sdCfg)

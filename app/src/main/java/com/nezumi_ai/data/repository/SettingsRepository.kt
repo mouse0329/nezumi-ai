@@ -144,8 +144,6 @@ class SettingsRepository(
             llamaCppUBatchSize = current.llamaCppUBatchSize,
             llamaCppKvUnified = current.llamaCppKvUnified,
             llamaCppNKeep = current.llamaCppNKeep,
-            llamaCppRopeFreqBase = current.llamaCppRopeFreqBase,
-            llamaCppRopeFreqScale = current.llamaCppRopeFreqScale,
             requireMultimodal = requireMultimodal,
             mtpEnabled = current.mtpEnabled,
             mtpDraftTokens = current.mtpDraftTokens,
@@ -811,38 +809,6 @@ class SettingsRepository(
         dao.update(
             current.copy(
                 llamaCppNKeep = clamped,
-                lastModified = System.currentTimeMillis()
-            )
-        )
-    }
-
-    suspend fun getLlamaCppRopeFreqBase(): Float {
-        return currentSettings().llamaCppRopeFreqBase
-    }
-
-    suspend fun updateLlamaCppRopeFreqBase(ropeFreqBase: Float) {
-        val current = currentSettings()
-        // Qwen3.5 の学習値は 10000000。旧上限 1000000 だと正しい上書きすら保存できなかった。
-        // 0 は GGUF メタデータ（llama.cpp 既定）。
-        val clamped = ropeFreqBase.coerceIn(0.0f, 100_000_000.0f)
-        dao.update(
-            current.copy(
-                llamaCppRopeFreqBase = clamped,
-                lastModified = System.currentTimeMillis()
-            )
-        )
-    }
-
-    suspend fun getLlamaCppRopeFreqScale(): Float {
-        return currentSettings().llamaCppRopeFreqScale
-    }
-
-    suspend fun updateLlamaCppRopeFreqScale(ropeFreqScale: Float) {
-        val current = currentSettings()
-        val clamped = ropeFreqScale.coerceIn(0.1f, 10.0f)
-        dao.update(
-            current.copy(
-                llamaCppRopeFreqScale = clamped,
                 lastModified = System.currentTimeMillis()
             )
         )

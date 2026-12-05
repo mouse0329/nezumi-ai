@@ -117,8 +117,6 @@ private val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = buildList {
     e(1, R.string.settings_inference_context_shift_title, R.string.settings_section_inference)
     e(1, R.string.settings_inference_generation_batch_title, R.string.settings_section_inference)
     e(1, R.string.settings_mtp_title, R.string.settings_section_inference)
-    e(1, R.string.settings_rope_base, R.string.settings_section_inference)
-    e(1, R.string.settings_rope_scale, R.string.settings_section_inference)
     e(1, R.string.settings_inference_literlm_settings_title, R.string.settings_section_inference)
     e(1, R.string.settings_inference_backend_title, R.string.settings_section_inference)
     e(1, R.string.settings_inference_speculative_decoding_title, R.string.settings_section_inference)
