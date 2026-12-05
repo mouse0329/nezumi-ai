@@ -2,6 +2,7 @@ package com.nezumi_ai.data.inference
 
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
@@ -9,6 +10,25 @@ import org.junit.Test
  * 完全な構文解析は llama.cpp 側に任せ、ここでは if/for/変数展開の対応チェックのみを検証する。
  */
 class PromptTemplateStoreJinjaLintTest {
+
+    @Test
+    fun `legacy builtin selection remains the same template when edited`() {
+        val builtin = PromptTemplateStore.BUILTIN_TEMPLATES.first { it.id == "gpt2_completion" }
+        val editable = PromptTemplateStore.editableSelection(
+            PromptTemplateStore.TemplateSelection(mode = builtin.id)
+        )
+        assertEquals(PromptTemplateStore.MODE_CUSTOM, editable.mode)
+        assertEquals(builtin.template, editable.customTemplate)
+    }
+
+    @Test
+    fun `editable selection preserves custom template in auto mode`() {
+        val selection = PromptTemplateStore.TemplateSelection(
+            mode = PromptTemplateStore.MODE_AUTO,
+            customTemplate = "{% for message in messages %}{{ message['content'] }}{% endfor %}"
+        )
+        assertEquals(selection, PromptTemplateStore.editableSelection(selection))
+    }
 
     @Test
     fun `lint returns error for blank template`() {

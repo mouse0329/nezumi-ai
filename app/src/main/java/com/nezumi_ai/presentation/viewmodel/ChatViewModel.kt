@@ -593,7 +593,7 @@ class ChatViewModel(
     }
 
     /** true のとき、このチャットでは設定のシンキングONでも LiteRT の enable_thinking を付けない */
-    private val _chatSessionDisableThinking = MutableStateFlow(false)
+    private val _chatSessionDisableThinking = MutableStateFlow(true)
     val chatSessionDisableThinking: StateFlow<Boolean> = _chatSessionDisableThinking.asStateFlow()
 
     /** true のとき、このチャットでは Thinking を強制ONする */
@@ -1136,8 +1136,6 @@ class ChatViewModel(
                 _selectedModel.collect { model ->
                     refreshContextWindowForModel(model)
                     syncThinkingEffortForModel(model)
-                    // LFM2.5 思考版など常時 Thinking はモデル切替直後から ON 固定
-                    ensureAlwaysOnThinkingSession(model)
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
@@ -1227,20 +1225,10 @@ class ChatViewModel(
             lastThinkingSessionId = sessionId
             _chatSessionThinkingEnabledOverride.value = false
         }
-        // チャットを開いた直後は OFF 表示（disableThinking=true）を既定にする。
-        // ただし常時 Thinking テンプレートのモデルは既定も ON 固定にする。
+        // 常時 Thinking はモデルごとに表示・生成時に適用し、セッションの選択は変更しない。
         if (!hasUserToggledThinking) {
-            if (isAlwaysOnThinkingModel(_selectedModel.value)) {
-                _chatSessionDisableThinking.value = false
-                _chatSessionThinkingEnabledOverride.value = true
-            } else {
-                _chatSessionDisableThinking.value = true
-                _chatSessionThinkingEnabledOverride.value = false
-            }
-        } else if (isAlwaysOnThinkingModel(_selectedModel.value)) {
-            // 前モデルで OFF にしたまま常時 Thinking モデルへ切り替えた場合も ON に戻す
-            _chatSessionDisableThinking.value = false
-            _chatSessionThinkingEnabledOverride.value = true
+            _chatSessionDisableThinking.value = true
+            _chatSessionThinkingEnabledOverride.value = false
         }
 
  // Bug fix: セッションを作り直した / 切り替えた際に KV キャッシュをクリアして
@@ -1452,15 +1440,6 @@ class ChatViewModel(
         }.getOrDefault(false)
     }
 
-    /** 常時 Thinking モデル向けにセッション状態を ON 固定する（トーストなし）。 */
-    fun ensureAlwaysOnThinkingSession(modelKey: String = _selectedModel.value) {
-        if (!isAlwaysOnThinkingModel(modelKey)) return
-        if (!_chatSessionDisableThinking.value && _chatSessionThinkingEnabledOverride.value) return
-        Log.d(TAG, "ensureAlwaysOnThinkingSession: forcing ON for $modelKey")
-        _chatSessionDisableThinking.value = false
-        _chatSessionThinkingEnabledOverride.value = true
-    }
-
     /**
      * Thinking 判定用の chat_template を解決する。
      * モデル ID の表記ゆれ (ファイル名のみ等) は imported から絶対パスに直し、
@@ -1560,47 +1539,29 @@ class ChatViewModel(
     private val modelAddedCapabilityChecked = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     /**
-     * モデル追加(選択・送信開始)と同時に、GGUF の chat_template が
-     * Thinking / ツール呼び出しを宣言していれば各設定を自動で ON にする (要望対応)。
+     * GGUF の chat_template が Thinking を宣言していれば未設定時に自動で ON にする。
      *
-     * ロード済み GGUF にはエンジン側 (GgufInferenceEngine.maybeAutoEnableCapabilitiesFromChatTemplate)
-     * が同様の処理を持つが、ツール ON 時のクラウド経路や LiteRT 経路ではエンジンが
-     * 違うため / ロード前に UI へ反映したいため、ここでも冪等に実行する。
-     * ユーザーが既に ON にしている値は維持し、OFF には戻さない。
+     * 設定の読み書きはメインプロセスで行い、別プロセスのキャッシュによる上書きを避ける。
+     * 保存済みの ON/OFF は維持する。送信前に完了させ、最初の推論にも反映する。
      */
-    fun ensureModelAddedCapabilities(modelKey: String) {
+    suspend fun ensureModelAddedCapabilities(modelKey: String) {
         if (!modelKey.lowercase().endsWith(".gguf")) return
         if (!File(modelKey).isAbsolute) return
         if (!modelAddedCapabilityChecked.add(modelKey)) return
-        viewModelScope.launch(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             runCatching {
                 val template = com.nezumi_ai.utils.GgufMetadataReader.readChatTemplate(File(modelKey))
                     ?: return@runCatching
                 val heuristics = com.nezumi_ai.data.inference.prompt.ModelNameHeuristics
                 val supportsThinking = heuristics.templateDeclaresThinking(template)
-                val supportsTools = heuristics.templateDeclaresToolSupport(template)
                 // 思考強度 UI 表示判定用の capability もここで記録しておく。
                 com.nezumi_ai.utils.ImportedModelCapabilityStore.setThinkingEffortSupported(
                     appContext, modelKey, heuristics.templateSupportsThinkingEffort(template)
                 )
-                if (!supportsThinking && !supportsTools) return@runCatching
-                val current = com.nezumi_ai.utils.ImportedModelCapabilityStore.get(appContext, modelKey)
-                val hadThinkingSetting = com.nezumi_ai.utils.ImportedModelCapabilityStore
-                    .hasThinkingSetting(appContext, modelKey)
-                val nextThinking = if (hadThinkingSetting) current.thinkingEnabled else supportsThinking
-                val next = current.copy(
-                    thinkingEnabled = nextThinking,
-                    toolCallingEnabled = current.toolCallingEnabled || supportsTools
+                if (!supportsThinking) return@runCatching
+                com.nezumi_ai.utils.ImportedModelCapabilityStore.autoEnableDetectedThinking(
+                    appContext, modelKey, supportsThinking
                 )
-                if (next != current) {
-                    com.nezumi_ai.utils.ImportedModelCapabilityStore.set(
-                        appContext, modelKey, next,
-                        // Thinking 非対応テンプレートで false を明示保存しない (未設定 → 標準 ON を保つ)。
-                        persistThinking = hadThinkingSetting || supportsThinking
-                    )
-                    Log.i(TAG, "ensureModelAddedCapabilities: auto-enabled from chat_template " +
-                        "(thinking=$supportsThinking, tools=$supportsTools): $modelKey")
-                }
             }.onFailure { t ->
                 Log.w(TAG, "ensureModelAddedCapabilities failed for $modelKey", t)
                 // 失敗時は再試行できるよう記録を取り消す
@@ -1799,8 +1760,7 @@ class ChatViewModel(
             val thisJob = coroutineContext[Job] ?: return@launch
 
             try {
-                // 要望: モデル追加(送信開始)と同時にテンプレート由来の
-                // Thinking / ツール capability を自動有効化する (冪等・1回のみ)。
+                // テンプレート由来の capability を送信前に解決する。
                 ensureModelAddedCapabilities(_selectedModel.value)
 
                 generationControlMutex.withLock {
@@ -3652,7 +3612,15 @@ class ChatViewModel(
         val hasUserTemplate = modelPath.isNotBlank() && runCatching {
             PromptTemplateStore.resolveTemplate(appContext, modelPath)
         }.getOrNull()?.isNotBlank() == true
+        val toolsJson = if (enableToolCalling) {
+            GgufToolPromptBuilder.collectEnabledToolsJsonArray(appContext, availableSkills)
+        } else {
+            ""
+        }
         if (userWantsPlain || (!hasMetadataTemplate && !hasUserTemplate)) {
+            check(toolsJson.isBlank()) {
+                "Tool calling requires a GGUF chat template that supports tools"
+            }
             val sb = StringBuilder()
             val sys = systemPrompt.trim()
             if (sys.isNotBlank()) {
@@ -3678,13 +3646,6 @@ class ChatViewModel(
         // ツール有効時はツール定義を OpenAI 互換の tools 配列 JSON として構築し、
         // system prompt への手動連結 (GgufToolPromptBuilder.appendToolDefinitions) ではなく
         // ネイティブ側 (GGUF 内蔵チャットテンプレート) のレンダリングに委譲する。
-        val toolsJson = if (enableToolCalling) {
-            runCatching {
-                GgufToolPromptBuilder.collectEnabledToolsJsonArray(appContext, availableSkills)
-            }.getOrDefault("")
-        } else {
-            ""
-        }
         if (toolsJson.isNotBlank()) {
             Log.i(TAG, "TOOL_FORMAT: delegating ${toolsJson.length} chars of tools JSON to native GGUF chat template")
         }
@@ -4307,8 +4268,7 @@ class ChatViewModel(
 
             var imagesToCleanup = mutableListOf<Bitmap>()
             try {
-                // 要望: モデル追加(送信開始)と同時にテンプレート由来の
-                // Thinking / ツール capability を自動有効化する (冪等・1回のみ)。
+                // テンプレート由来の capability を送信前に解決する。
                 ensureModelAddedCapabilities(_selectedModel.value)
                 generationControlMutex.withLock {
                     generationJob?.cancel(UserStopCancellationException())

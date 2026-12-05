@@ -13,7 +13,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import com.nezumi_ai.utils.ImportedModelCapabilityStore
 import com.nezumi_ai.utils.PreferencesHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -170,14 +169,7 @@ class PresetRepository(
     }
 
     private fun isPresetToolCallingEnabled(preset: PresetEntity): Boolean {
-        if (!preset.toolCallingEnabled) return false
-        return isModelToolCallingEnabled(preset.modelId)
-    }
-
-    private fun isModelToolCallingEnabled(modelId: String): Boolean {
-        val isImportedModel = modelId.contains('/') || modelId.contains('\\')
-        if (!isImportedModel) return true
-        return ImportedModelCapabilityStore.get(context, modelId).toolCallingEnabled
+        return preset.toolCallingEnabled
     }
 
     suspend fun countPresetsUsingModelWithToolCallingEnabled(modelId: String): Int {

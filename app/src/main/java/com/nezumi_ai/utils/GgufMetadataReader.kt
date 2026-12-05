@@ -28,6 +28,7 @@ object GgufMetadataReader {
 
     private data class ChatTemplateCacheEntry(val template: String?, val lastModified: Long, val length: Long)
     private val chatTemplateCache = ConcurrentHashMap<String, ChatTemplateCacheEntry>()
+    private val toolTemplateCache = ConcurrentHashMap<String, ChatTemplateCacheEntry>()
     private var persistentCacheDir: File? = null
 
     /** プロセスをまたいで全走査を繰り返さない。cacheDir/gguf-chat-template を渡す。 */
@@ -265,9 +266,21 @@ object GgufMetadataReader {
             chatTemplateCache[file.absolutePath] = ChatTemplateCacheEntry(cached.template, lastModified, length)
             return cached.template
         }
-        val template = runCatching { readChatTemplateFromFile(file) }.getOrNull()
+        val template = runCatching { readChatTemplateFromFile(file, "tokenizer.chat_template") }.getOrNull()
         chatTemplateCache[file.absolutePath] = ChatTemplateCacheEntry(template, lastModified, length)
         writePersistentChatTemplate(file, lastModified, length, template)
+        return template
+    }
+
+    fun readToolChatTemplate(file: File): String? {
+        if (!file.isFile) return null
+        val modified = file.lastModified()
+        val length = file.length()
+        toolTemplateCache[file.absolutePath]?.let { entry ->
+            if (entry.lastModified == modified && entry.length == length) return entry.template
+        }
+        val template = readChatTemplateFromFile(file, "tokenizer.chat_template.tool_use")
+        toolTemplateCache[file.absolutePath] = ChatTemplateCacheEntry(template, modified, length)
         return template
     }
 
@@ -302,7 +315,7 @@ object GgufMetadataReader {
         }
     }
 
-    private fun readChatTemplateFromFile(file: File): String? {
+    private fun readChatTemplateFromFile(file: File, templateKey: String): String? {
         RandomAccessFile(file, "r").use { raf ->
             val magic = raf.readLittleInt()
             if (magic != GGUF_MAGIC) return null
@@ -314,7 +327,7 @@ object GgufMetadataReader {
             while (i < metadataCount) {
                 val key = raf.readGgufString()
                 val valueType = raf.readLittleUInt32().toInt()
-                if (key == "tokenizer.chat_template") {
+                if (key == templateKey) {
                     return readValueAsString(raf, valueType)?.takeIf { it.isNotBlank() }
                 }
                 skipValue(raf, valueType)

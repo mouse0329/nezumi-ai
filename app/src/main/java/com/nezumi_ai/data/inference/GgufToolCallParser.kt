@@ -6,6 +6,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * GGUF / llama.rn 推論出力からツール呼び出しを抽出する。
@@ -565,6 +567,41 @@ object GgufToolCallParser {
         }
     }
 
+    internal fun appendToolMessages(
+        messagesJson: String,
+        assistantContent: String,
+        results: List<Pair<ToolCall, ToolExecutionResult>>,
+        firstCallIndex: Int
+    ): String {
+        require(results.isNotEmpty())
+        val messages = JSONArray(messagesJson)
+        val calls = JSONArray()
+        results.forEachIndexed { index, (call, _) ->
+            val id = (firstCallIndex + index).toString().padStart(9, '0')
+            calls.put(
+                JSONObject()
+                    .put("id", id)
+                    .put("type", "function")
+                    .put("function", JSONObject()
+                        .put("name", call.name)
+                        .put("arguments", JSONObject(call.arguments).toString()))
+            )
+        }
+        messages.put(JSONObject()
+            .put("role", "assistant")
+            .put("content", assistantContent)
+            .put("tool_calls", calls))
+        results.forEachIndexed { index, (call, result) ->
+            val id = (firstCallIndex + index).toString().padStart(9, '0')
+            messages.put(JSONObject()
+                .put("role", "tool")
+                .put("name", call.name)
+                .put("tool_call_id", id)
+                .put("content", resultPayloadJson(result)))
+        }
+        return messages.toString()
+    }
+
     /**
      * トークン切れした未完タグ用の閉じタグを返す。
      * 呼び出し元 (GgufInferenceEngine) が本文末尾に append して、以降の履歴/プロンプトの
@@ -642,7 +679,6 @@ object GgufToolCallParser {
     }
 
     private fun resultPayloadJson(result: ToolExecutionResult): String {
-        return runCatching {
             // モデルへ送り返すのは payload ではなく payloadForModel。
             // convert_md_to_document のように UI カードにはフル本文が必要でも、
             // モデルにはその全文を再送する必要がないツールは、ここで軽量な
@@ -652,20 +688,17 @@ object GgufToolCallParser {
             // 埋め込み前にタグ literal を無害化する。本文中の
             // "</tool_response><tool_call>..." が次ラウンドで本物のツールコールとして
             // 誤爆するのを入口で防ぐ (間接プロンプトインジェクション対策)。
-            val entries = result.payloadForModel.entries.joinToString(",") { (k, v) ->
-                """"${ToolPayloadSanitizer.sanitizeValue(k)}":${valueToJson(v)}"""
-            }
-            "{$entries}"
-        }.getOrElse { """{"success":${result.success}}""" }
+        val entries = result.payloadForModel.entries.joinToString(",") { (k, v) ->
+            "${JSONObject.quote(ToolPayloadSanitizer.sanitizeValue(k))}:${valueToJson(v)}"
+        }
+        return "{$entries}"
     }
 
     private fun valueToJson(value: Any?): String = when (value) {
         null -> "null"
         is Boolean -> value.toString()
         is Number -> value.toString()
-        else -> "\"${
-            ToolPayloadSanitizer.sanitizeValue(value.toString()).replace("\"", "\\\"")
-        }\""
+        else -> JSONObject.quote(ToolPayloadSanitizer.sanitizeValue(value.toString()))
     }
 
     /**

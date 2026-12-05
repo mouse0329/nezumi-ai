@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * `GgufToolCallParser.parse` のクロスフォーマット救済に関する regression テスト。
@@ -13,6 +15,42 @@ import org.junit.Test
  * 優先形式で 1 件も確定できなかった場合に限り、もう一方の形式へ fallback する仕様を検証する。
  */
 class GgufToolCallParserCrossFormatTest {
+
+    @Test
+    fun toolResultsAreAddedAsStructuredMessagesAcrossRounds() {
+        val firstCall = com.google.ai.edge.litertlm.ToolCall(
+            name = "web_search", arguments = mapOf("query" to "Tokyo")
+        )
+        val secondCall = com.google.ai.edge.litertlm.ToolCall(
+            name = "get_current_time", arguments = emptyMap()
+        )
+        val first = GgufToolCallParser.appendToolMessages(
+            """[{"role":"user","content":"Search"}]""",
+            "Checking.",
+            listOf(
+                firstCall to ToolExecutionResult(true, mapOf("text" to "line 1\nline 2")),
+                secondCall to ToolExecutionResult(true, mapOf("time" to "12:00"))
+            ),
+            0
+        )
+        val messages = JSONArray(first)
+        val assistant = messages.getJSONObject(1)
+        val calls = assistant.getJSONArray("tool_calls")
+        assertEquals("Checking.", assistant.getString("content"))
+        assertEquals("Tokyo", JSONObject(calls.getJSONObject(0).getJSONObject("function")
+            .getString("arguments")).getString("query"))
+        assertEquals(calls.getJSONObject(0).getString("id"), messages.getJSONObject(2).getString("tool_call_id"))
+        assertEquals(calls.getJSONObject(1).getString("id"), messages.getJSONObject(3).getString("tool_call_id"))
+        assertEquals("line 1\nline 2", JSONObject(messages.getJSONObject(2).getString("content")).getString("text"))
+
+        val second = JSONArray(GgufToolCallParser.appendToolMessages(
+            first, "", listOf(firstCall to ToolExecutionResult(false, mapOf("error" to "unavailable"))), 2
+        ))
+        assertEquals(6, second.length())
+        val nextId = second.getJSONObject(4).getJSONArray("tool_calls").getJSONObject(0).getString("id")
+        assertEquals("000000002", nextId)
+        assertEquals(nextId, second.getJSONObject(5).getString("tool_call_id"))
+    }
 
     @Test
     fun parse_gemma4Mode_fallsBackToGenericFormat() {

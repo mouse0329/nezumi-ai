@@ -57,6 +57,7 @@ object ImportedModelCapabilityStore {
         modelPath: String,
         capabilities: ImportedModelCapabilities,
         persistThinking: Boolean = true,
+        persistToolCalling: Boolean = true,
     ) {
         prefs(context).edit()
             .putBoolean(imageKey(modelPath), capabilities.imageEnabled)
@@ -64,7 +65,9 @@ object ImportedModelCapabilityStore {
             .apply {
                 if (persistThinking) putBoolean(thinkingKey(modelPath), capabilities.thinkingEnabled)
             }
-            .putBoolean(toolCallingKey(modelPath), capabilities.toolCallingEnabled)
+            .apply {
+                if (persistToolCalling) putBoolean(toolCallingKey(modelPath), capabilities.toolCallingEnabled)
+            }
             .apply {
                 if (capabilities.mmprojPath != null) putString(mmprojKey(modelPath), capabilities.mmprojPath)
                 else remove(mmprojKey(modelPath))
@@ -79,10 +82,26 @@ object ImportedModelCapabilityStore {
     fun hasThinkingSetting(context: Context, modelPath: String): Boolean =
         prefs(context).contains(thinkingKey(modelPath))
 
+    fun hasToolCallingSetting(context: Context, modelPath: String): Boolean =
+        prefs(context).contains(toolCallingKey(modelPath))
+
+    fun autoEnableDetectedThinking(context: Context, modelPath: String, supportsThinking: Boolean) {
+        val current = get(context, modelPath)
+        val hadThinkingSetting = hasThinkingSetting(context, modelPath)
+        val next = current.copy(thinkingEnabled = if (hadThinkingSetting) current.thinkingEnabled else supportsThinking)
+        if (next != current) {
+            set(
+                context, modelPath, next,
+                persistThinking = hadThinkingSetting || supportsThinking,
+                persistToolCalling = false
+            )
+        }
+    }
+
     /**
      * チャットテンプレートが `reasoning_effort` 変数を解釈するかどうか。
      *
-     * GGUF モデルのロード時 (GgufInferenceEngine.maybeAutoEnableCapabilitiesFromChatTemplate)
+     * GGUF モデルの送信時
      * にメタデータから自動記録される。要望: 思考強度 (low / medium / high) の UI は
      * テンプレート対応モデルのみ表示するための判定ソース。
      */
@@ -113,8 +132,10 @@ object ImportedModelCapabilityStore {
     /** インポート GGUF のファイルリネーム後に設定キーを移す */
     fun migrateModelPath(context: Context, oldPath: String, newPath: String) {
         val caps = get(context, oldPath)
+        val hadThinkingSetting = hasThinkingSetting(context, oldPath)
+        val hadToolSetting = hasToolCallingSetting(context, oldPath)
         clear(context, oldPath)
-        set(context, newPath, caps)
+        set(context, newPath, caps, persistThinking = hadThinkingSetting, persistToolCalling = hadToolSetting)
     }
 
     fun resolveForModel(context: Context, modelKey: String): ImportedModelCapabilities {

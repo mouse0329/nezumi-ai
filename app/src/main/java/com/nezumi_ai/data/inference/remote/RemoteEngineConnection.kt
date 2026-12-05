@@ -699,6 +699,13 @@ class RemoteEngineConnection(
 
     // ─── 内部ヘルパー ────────────────────────────────────────────
 
+    suspend fun probeToolCallingSupport(modelPath: String, chatTemplate: String): Boolean {
+        val result = awaitString("probeToolCallingSupport") { service, callback ->
+            service.probeToolCallingSupport(modelPath, chatTemplate, callback)
+        }
+        return result.toBooleanStrict()
+    }
+
     private suspend fun awaitString(
         opName: String,
         block: (IRemoteInferenceEngine, IRemoteStringCallback) -> Unit

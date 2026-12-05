@@ -1,6 +1,7 @@
 package com.nezumi_ai.presentation.ui.fragment
 
 import android.os.Bundle
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,7 +42,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,7 +79,7 @@ import com.nezumi_ai.data.skill.SkillRepository
 import com.nezumi_ai.data.preset.PresetConstants
 import com.nezumi_ai.data.preset.PresetModelCatalog
 import com.nezumi_ai.data.repository.PresetRepository
-import com.nezumi_ai.utils.ImportedModelCapabilityStore
+import com.nezumi_ai.data.inference.ModelToolSupport
 import com.nezumi_ai.utils.PreferencesHelper
 import java.io.File
 import java.util.UUID
@@ -623,19 +623,21 @@ class PresetSettingsFragment : Fragment() {
             }
         }
 
-        val selectedModelToolCallingAllowed by remember(modelId) {
-            derivedStateOf {
-                val isImportedModel = modelId.contains('/') || modelId.contains('\\')
-                if (!isImportedModel) return@derivedStateOf true
-                ImportedModelCapabilityStore.get(requireContext(), modelId).toolCallingEnabled
+        val toolSupport by produceState<Result<Boolean>?>(
+            initialValue = ModelToolSupport.cached(appCtx, modelId)?.let { Result.success(it) },
+            modelId
+        ) {
+            value = ModelToolSupport.cached(appCtx, modelId)?.let { Result.success(it) }
+            try {
+                value = Result.success(ModelToolSupport.isSupported(requireContext(), modelId))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("PresetSettings", "Failed to check model tool support", e)
+                value = Result.failure(e)
             }
         }
-
-        LaunchedEffect(selectedModelToolCallingAllowed) {
-            if (!selectedModelToolCallingAllowed) {
-                toolCallingEnabled = false
-            }
-        }
+        val selectedModelToolCallingAllowed = toolSupport?.getOrNull() == true
 
         AlertDialog(
             onDismissRequest = onDismiss,
@@ -730,9 +732,15 @@ class PresetSettingsFragment : Fragment() {
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (!selectedModelToolCallingAllowed) {
+                                if (toolSupport != null && !selectedModelToolCallingAllowed) {
                                     Text(
-                                        text = stringResource(id = R.string.preset_edit_tool_calling_disabled_desc),
+                                        text = stringResource(
+                                            id = when {
+                                                toolSupport?.isFailure == true -> R.string.preset_edit_tool_calling_probe_failed
+                                                modelId.endsWith(".task", ignoreCase = true) -> R.string.preset_edit_tool_calling_disabled_desc
+                                                else -> R.string.preset_edit_tool_calling_unsupported_desc
+                                            }
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.error
                                     )

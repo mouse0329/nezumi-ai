@@ -526,18 +526,20 @@ fun AiMessageItem(
             )
         }
 
-        // アクション行: copy / speak / variant-nav / regenerate (常時表示)
+        // アクション行: copy / speak / variant-nav / regenerate
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(top = 4.dp)
         ) {
-            IconButton(onClick = { onCopy(message) }, modifier = Modifier.requiredSize(32.dp)) {
-                Icon(
-                    painter = painterResource(R.drawable.content_copy_24),
-                    contentDescription = stringResource(R.string.copy_all),
-                    tint = colorResource(R.color.text_secondary),
-                    modifier = Modifier.size(20.dp)
-                )
+            if (!message.isStreaming && !(isGenerating && isLastAiMessage)) {
+                IconButton(onClick = { onCopy(message) }, modifier = Modifier.requiredSize(32.dp)) {
+                    Icon(
+                        painter = painterResource(R.drawable.content_copy_24),
+                        contentDescription = stringResource(R.string.copy_all),
+                        tint = colorResource(R.color.text_secondary),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
             if (speakEnabled && !isSpeaking) {
                 IconButton(

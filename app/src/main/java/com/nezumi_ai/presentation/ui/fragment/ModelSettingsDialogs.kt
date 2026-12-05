@@ -4,6 +4,7 @@ package com.nezumi_ai.presentation.ui.fragment
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.util.Log
 
 // ModelSettingsFragment から切り出したモデル設定ダイアログ。状態は Fragment の internal プロパティを読む。
 
@@ -284,8 +285,7 @@ internal fun MetadataSummaryRow(label: String, value: String) {
 internal fun ModelSettingsFragment.ImportedModelSettingsDialog(model: ModelFileManager.ImportedTaskModel) {
     val loweredPath = model.path.lowercase()
     val isGguf = loweredPath.endsWith(".gguf")
-    val isLiteRt = loweredPath.endsWith(".litertlm") || loweredPath.endsWith(".task")
-    val supportsToolCalling = isGguf || isLiteRt
+    val supportsToolCalling = loweredPath.endsWith(".task")
     val dialogTitle = ImportedModelCapabilityStore.resolveDisplayName(
         requireContext(), model.path, model.shortDisplayName
     )
@@ -575,7 +575,7 @@ internal fun ModelSettingsFragment.ImportedModelSettingsDialog(model: ModelFileM
                         Column(modifier = Modifier.weight(1f)) {
                             Text(stringResource(id = R.string.model_settings_tool_calling_enable), color = MaterialTheme.colorScheme.onSurface)
                             Text(
-                                text = if (isLiteRt) stringResource(id = R.string.model_settings_tool_calling_support_litertlm) else stringResource(id = R.string.model_settings_tool_calling_support_gguf),
+                                text = stringResource(id = R.string.model_settings_tool_calling_support_litertlm),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -617,9 +617,7 @@ internal fun ModelSettingsFragment.ImportedModelSettingsDialog(model: ModelFileM
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    // 要望対応: テンプレート選択は「GGUF メタデータのテンプレート」か
-                    // 「手動入力」の二択に絞る。旧ビルトイン選択 (llama3 / chatml 等) は
-                    // ダイアログを開いた時点で MODE_AUTO (= GGUF メタデータ) に読み替える。
+                    // 旧ビルトイン選択は本文を保持して手動テンプレートとして開く。
                     val ggufTemplateLabel = stringResource(id = R.string.model_settings_template_gguf_metadata)
                     val customLabel = stringResource(id = R.string.model_settings_template_custom)
                     val templateOptions = remember(ggufTemplateLabel, customLabel) {
@@ -667,7 +665,8 @@ internal fun ModelSettingsFragment.ImportedModelSettingsDialog(model: ModelFileM
                                             //   大きい GGUF で UI が固まっていた。
                                             //   ダイアログ開時に読んだ cache を優先し、無いときだけ IO へ逃がす。
                                             id == PromptTemplateStore.MODE_CUSTOM &&
-                                                previousMode != PromptTemplateStore.MODE_CUSTOM -> {
+                                                previousMode != PromptTemplateStore.MODE_CUSTOM &&
+                                                capabilityDialogTemplateCustom.isBlank() -> {
                                                 val cached = capabilityDialogCachedAutoTemplate
                                                 if (!cached.isNullOrBlank()) {
                                                     capabilityDialogTemplateCustom = cached
@@ -693,10 +692,13 @@ internal fun ModelSettingsFragment.ImportedModelSettingsDialog(model: ModelFileM
                                                                             .readChatTemplate(
                                                                                 File(modelPath)
                                                                             )
+                                                                    }.onFailure {
+                                                                        Log.w("ModelSettings", "Failed to read GGUF chat template", it)
                                                                     }.getOrNull()
                                                                 }
-                                                            if (capabilityDialogTemplateMode !=
-                                                                PromptTemplateStore.MODE_CUSTOM
+                                                            if (modelSettingsDialogModel?.path != modelPath ||
+                                                                capabilityDialogTemplateMode != PromptTemplateStore.MODE_CUSTOM ||
+                                                                capabilityDialogTemplateCustom.isNotBlank()
                                                             ) {
                                                                 return@launch
                                                             }
@@ -715,10 +717,6 @@ internal fun ModelSettingsFragment.ImportedModelSettingsDialog(model: ModelFileM
                                                         }
                                                     }
                                                 }
-                                            }
-                                            // 要望: GGUF メタデータへ戻したら手動テンプレートは削除する。
-                                            id == PromptTemplateStore.MODE_AUTO -> {
-                                                capabilityDialogTemplateCustom = ""
                                             }
                                         }
                                     }

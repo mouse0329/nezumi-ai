@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.Process
 import android.util.Log
+import com.google.ai.edge.litertlm.ModelInfo
 import com.nezumi_ai.data.inference.LiteRtLmEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +44,23 @@ class LiteRtEngineService : Service() {
     }
 
     private val binder = object : IRemoteInferenceEngine.Stub() {
+
+        override fun probeToolCallingSupport(modelPath: String?, chatTemplate: String?, callback: IRemoteStringCallback?) {
+            if (callback == null) return
+            serviceScope.launch {
+                try {
+                    require(!modelPath.isNullOrBlank()) { "Model path is empty" }
+                    val supportsTools = ModelInfo.from(modelPath).use { info ->
+                        info is ModelInfo.Llm && info.supportsFunctionCalling()
+                    }
+                    callback.onResult(supportsTools.toString())
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.e(TAG, "Failed to probe LiteRT-LM tool support", e)
+                    callback.onError(e.message ?: "Failed to probe LiteRT-LM tool support")
+                }
+            }
+        }
 
         // ─── モデルライフサイクル ─────────────────────────────────
 

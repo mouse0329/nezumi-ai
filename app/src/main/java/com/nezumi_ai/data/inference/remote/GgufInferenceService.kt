@@ -354,6 +354,21 @@ class GgufInferenceService : Service() {
             callback?.onSuccess()
         }
 
+        override fun probeToolCallingSupport(modelPath: String?, chatTemplate: String?, callback: IRemoteStringCallback?) {
+            if (callback == null) return
+            serviceScope.launch {
+                try {
+                    require(!chatTemplate.isNullOrBlank()) { "Chat template is empty" }
+                    check(LlamaBridge.ensureLoaded()) { "llama.cpp library could not be loaded" }
+                    callback.onResult(LlamaBridge.nativeTemplateSupportsTools(chatTemplate).toString())
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.e(TAG, "Failed to probe GGUF tool support", e)
+                    callback.onError(e.message ?: "Failed to probe GGUF tool support")
+                }
+            }
+        }
+
         // ─── プロセス管理 / プローブ ──────────────────────────────
 
         override fun getRemotePid(): Int = Process.myPid()

@@ -205,39 +205,6 @@ class SettingsRepository(
             getStopTokensForModel(model)
         } else emptyList()
         val isLiteRtImported = isLiteRtImportedEarly
-        // Bug fix: LiteRT-LM の埋め込みツールがモデルに渡らない問題の主因。
-        //
-        // 以前は「Gemma4 は無条件 true / GGUF or インポート LiteRT-LM は capability 参照 / それ以外 false」
-        // という単純分岐で、以下の穴があった:
-        //   - プレインストール LiteRT-LM モデル (Gemma3n E2B/E4B など) が else に落ち、
-        //     プリセットで toolCallingEnabled=true にしても常に false 固定。
-        //   - プリセット側の toolCallingEnabled フラグ自体を全く見ておらず、
-        //     ユーザーがプリセットでツールコールを OFF にしても config には反映されない。
-        //
-        // 修正方針:
-        //   1) 「モデル自体がツール対応か」の可否判定 (modelSupportsToolCall) を分離。
-        //      ビルトイン Gemma4 / プレインストール LiteRT-LM は既定で true。
-        //      GGUF / インポート LiteRT-LM は capability ストアを参照。
-        //   2) 現在アクティブなプリセットの toolCallingEnabled を SharedPreferences 経由で取得し、
-        //      両者の AND を最終値とする (プリセット未選択時はモデル側可否のみで判定)。
-        val modelSupportsToolCall = when {
-            isGemma4 -> true
-            appContext != null && isGguf ->
-                ImportedModelCapabilityStore.get(appContext, model).toolCallingEnabled
-            appContext != null && isLiteRtImported ->
-                ImportedModelCapabilityStore.get(appContext, model).toolCallingEnabled ||
-                    // バグ修正 (litertlm でツールが認識されない):
-                    //   .litertlm (Gemma 3 / 3n / 4 形式) はツール呼び出しがフォーマットに
-                    //   組み込まれており、GGUF のようなチャットテンプレートからの capability
-                    //   自動検出経路 (maybeAutoEnableCapabilitiesFromChatTemplate) が存在しない。
-                    //   capability 未設定 (既定 false) のままだとプリセットでツールを ON に
-                    //   しても enableToolCalling=false となり、LiteRT-LM の Conversation に
-                    //   ツールが一切渡らないため、.litertlm は既定でツール対応扱いにする
-                    //   (.task は従来通り capability 設定に従う)。
-                    model.endsWith(".litertlm", ignoreCase = true)
-            // プレインストール LiteRT-LM (Gemma3n など): モデル側は対応可能、プリセット側で制御。
-            else -> true
-        }
         val presetToolCallingOn = appContext?.let { ctx ->
             runCatching {
                 // Bug fix (プリセット解除後もツールが使える):
@@ -265,6 +232,14 @@ class SettingsRepository(
                 false
             }
         } ?: false
+        val modelSupportsToolCall = when {
+            !presetToolCallingOn -> false
+            isGemma4 -> true
+            appContext != null ->
+                com.nezumi_ai.data.inference.ModelToolSupport.isSupported(appContext, model)
+            isGguf || isLiteRtImported -> false
+            else -> true
+        }
         val enableToolCalling = modelSupportsToolCall && presetToolCallingOn
         Log.d(
             "SettingsRepository",

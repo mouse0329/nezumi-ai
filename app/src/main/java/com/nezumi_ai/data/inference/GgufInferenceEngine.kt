@@ -7,7 +7,6 @@ import com.google.ai.edge.litertlm.ToolCall
 import com.nezumi_ai.data.database.NezumiAiDatabase
 import com.nezumi_ai.data.memory.MemoryTextEmbedder
 import com.nezumi_ai.data.repository.MemoryRepository
-import com.nezumi_ai.utils.GgufMetadataReader
 import com.nezumi_ai.utils.ImportedModelCapabilityStore
 import com.nezumi_ai.utils.PreferencesHelper
 import kotlinx.coroutines.CancellationException
@@ -219,6 +218,16 @@ class GgufInferenceEngine(
 
     @Volatile private var loadedModelPath: String? = null
     @Volatile private var loadedConfig: InferenceConfig? = null
+    private data class TemplateRequest(
+        val messagesJson: String,
+        val template: String?,
+        val enableThinking: Boolean,
+        val toolsJson: String,
+        val reasoningEffort: String,
+        val prompt: String
+    )
+
+    @Volatile private var lastTemplateRequest: TemplateRequest? = null
 
     /** セッション変更検出用 */
     @Volatile private var lastSessionId: Long? = null
@@ -472,7 +481,6 @@ class GgufInferenceEngine(
                 } else {
                     Log.i(TAG, "ANALYZE|load|ok=1|model=$modelPath|actualBackend=${ctx.actualGpuBackend}|fallback=${ctx.gpuBackendFallbackOccurred}")
                 }
-                maybeAutoEnableCapabilitiesFromChatTemplate(modelPath)
                 Result.success(Unit)
             } catch (t: Throwable) {
                 Log.e(TAG, "loadModel failed", t)
@@ -617,73 +625,6 @@ class GgufInferenceEngine(
         //   明示的に requestForceClearBeforeNextInference() を呼んでもらうパスに限定する。
     }
 
-    /**
-     * モデルロード時の thinking / ツールコール自動有効化 (要望D 関連)。
-     *
-     * GGUF の `tokenizer.chat_template` を読み、テンプレート内で `enable_thinking`
-     * (または `<|think|>` 制御トークン) を参照していれば thinking 対応モデルとみなし、
-     * capability ストアの thinkingEnabled を自動で ON にする。
-     * あわせて、テンプレートがツール宣言 (`tools` 変数 / `<tool_call>` / `<function=...>` 指示)
-     * を含む場合は toolCallingEnabled も自動で ON にする (Granite 4.x 等で「テンプレートは
-     * ツール対応なのにツールが有効化されない」事態を防ぐ)。
-     * ユーザーが既に ON にしている設定はそのまま維持する (OFF には戻さない)。
-     */
-    private fun maybeAutoEnableCapabilitiesFromChatTemplate(modelPath: String) {
-        runCatching {
-            val modelFile = File(modelPath)
-            if (!modelFile.isFile) return@runCatching
-            val template = GgufMetadataReader.readChatTemplate(modelFile) ?: return@runCatching
-            // reasoning_effort 対応可否はテンプレートが読めた時点で必ず記録する
-            // (要望: 思考強度 UI はテンプレート対応時のみ出す。非対応なら false を
-            //  保存して UI から消す必要があるため、早期 return より先に記録する)。
-            ImportedModelCapabilityStore.setThinkingEffortSupported(
-                appContext,
-                modelPath,
-                com.nezumi_ai.data.inference.prompt.ModelNameHeuristics
-                    .templateSupportsThinkingEffort(template)
-            )
-            val supportsThinking =
-                com.nezumi_ai.data.inference.prompt.ModelNameHeuristics.templateDeclaresThinking(template)
-            val supportsTools =
-                com.nezumi_ai.data.inference.prompt.ModelNameHeuristics.templateDeclaresToolSupport(template)
-            // 思考強度 (reasoning_effort) のテンプレート解釈粒度もここで検出してログに残す。
-            // 例: Granite 4.2 系は "low" 二値 (BINARY) で、medium / high は「指定なし」と同一。
-            // UI の選択肢動的化は PreferencesHelper.resolveSupportedThinkingEffortLevels が
-            // 同一の解析 (ModelNameHeuristics.parseReasoningEffortGranularity) を使う。
-            val effortGranularity =
-                com.nezumi_ai.data.inference.prompt.ModelNameHeuristics.parseReasoningEffortGranularity(template)
-            if (effortGranularity !is com.nezumi_ai.data.inference.prompt.ModelNameHeuristics.ReasoningEffortGranularity.None) {
-                Log.i(TAG, "reasoning effort granularity from chat_template: $effortGranularity ($modelPath)")
-            }
-            if (!supportsThinking && !supportsTools) return@runCatching
-            val current = ImportedModelCapabilityStore.get(appContext, modelPath)
-            // テンプレートが Thinking を定義していれば、未設定時のみ標準 ON。
-            // ユーザーが明示的に OFF した値は上書きしない。
-            val hadThinkingSetting = ImportedModelCapabilityStore.hasThinkingSetting(appContext, modelPath)
-            val nextThinking = if (hadThinkingSetting) current.thinkingEnabled else supportsThinking
-            val nextToolCalling = current.toolCallingEnabled || supportsTools
-            if (nextThinking != current.thinkingEnabled || nextToolCalling != current.toolCallingEnabled) {
-                ImportedModelCapabilityStore.set(
-                    appContext,
-                    modelPath,
-                    current.copy(
-                        thinkingEnabled = nextThinking,
-                        toolCallingEnabled = nextToolCalling
-                    ),
-                    // Thinking 非対応テンプレートで false を明示保存すると「未設定 → 標準 ON」が失われる。
-                    persistThinking = hadThinkingSetting || supportsThinking
-                )
-                Log.i(
-                    TAG,
-                    "Auto-enabled capabilities from chat_template " +
-                        "(thinking=$supportsThinking, tools=$supportsTools): $modelPath"
-                )
-            }
-        }.onFailure { t ->
-            Log.w(TAG, "maybeAutoEnableCapabilitiesFromChatTemplate failed for $modelPath", t)
-        }
-    }
-
     /** ネイティブパーサーが検出したツールコール (arguments は JSON 文字列)。 */
     data class NativeParsedToolCall(
         val name: String,
@@ -754,13 +695,17 @@ class GgufInferenceEngine(
         reasoningEffort: String = ""
     ): String = withContext(Dispatchers.IO) {
         val context = llamaCppCtx ?: return@withContext ""
-        context.applyGgufChatTemplate(
+        val prompt = context.applyGgufChatTemplate(
             messagesJson = messagesJson,
             toolsJson = toolsJson,
             enableThinking = enableThinking,
             reasoningEffort = reasoningEffort,
             addGenerationPrompt = true
         )
+        lastTemplateRequest = if (prompt.isNotBlank()) {
+            TemplateRequest(messagesJson, null, enableThinking, toolsJson, reasoningEffort, prompt)
+        } else null
+        prompt
     }
 
     /**
@@ -776,7 +721,7 @@ class GgufInferenceEngine(
         reasoningEffort: String = ""
     ): String = withContext(Dispatchers.IO) {
         val context = llamaCppCtx ?: return@withContext ""
-        context.applyJinjaChatTemplate(
+        val prompt = context.applyJinjaChatTemplate(
             messagesJson = messagesJson,
             chatTemplate = chatTemplate,
             toolsJson = toolsJson,
@@ -784,6 +729,10 @@ class GgufInferenceEngine(
             reasoningEffort = reasoningEffort,
             addGenerationPrompt = true
         )
+        lastTemplateRequest = if (prompt.isNotBlank()) {
+            TemplateRequest(messagesJson, chatTemplate, enableThinking, toolsJson, reasoningEffort, prompt)
+        } else null
+        prompt
     }
 
     /**
@@ -899,6 +848,8 @@ class GgufInferenceEngine(
 
             val fullAnswer = StringBuilder()
             var currentPrompt = prompt
+            var templateRequest = lastTemplateRequest?.takeIf { it.prompt == prompt }
+            var nextToolCallId = 0
             val toolCallingEnabled = normalized.enableToolCalling
             val maxToolRounds = if (toolCallingEnabled) {
                 normalized.maxToolRounds.coerceIn(
@@ -1186,23 +1137,44 @@ class GgufInferenceEngine(
                     )
                 }
 
-                // バグ修正 (ツールの返り値がモデルに届かず応答が壊れる):
-                //   <tool_call> 生テキストへの素結合ではチャットテンプレートのターン区切りが
-                //   無く、モデルが <tool_response> を自分で再生成して本物の結果を無視していた。
-                //   toolCallTurnText() で assistant ターン終端 (+ Gemma4 では user ターン開始) を
-                //   明示してから <tool_response> を連結する。
-                // 次ラウンド用プロンプトは「これまでの全履歴 + 今回の assistant ターン終端 + tool_response」を積む。
-                // 以前は毎回 original prompt から作り直していたため、2 周目以降で前のツール結果が消えて
-                // モデルがツールを続けられず 1 回で止まって見えていた。
-                currentPrompt = buildString {
-                    append(currentPrompt)
-                    append(
-                        GgufToolCallParser.toolCallTurnText(
-                            Gemma4ThinkingParser.stripThinkingForModelPrompt(normalizedRoundText),
-                            isGemma4 = isGemma4
-                        )
+                // テンプレートを使った場合はツール呼び出しと結果を構造化履歴に戻し、
+                // 同じテンプレートで再レンダリングする。
+                val request = templateRequest
+                if (request != null && !truncationDetected && toolResults.isNotEmpty()) {
+                    val content = listOf(parsed.textBeforeTools, parsed.textAfterTools)
+                        .filter { it.isNotBlank() }.joinToString("\n")
+                    val messagesJson = GgufToolCallParser.appendToolMessages(
+                        request.messagesJson,
+                        Gemma4ThinkingParser.stripThinkingForModelPrompt(content),
+                        toolResults,
+                        nextToolCallId
                     )
-                    append(toolResponseBlock)
+                    nextToolCallId += toolResults.size
+                    currentPrompt = if (request.template == null) {
+                        ctx.applyGgufChatTemplate(
+                            messagesJson, request.toolsJson, request.enableThinking,
+                            request.reasoningEffort, addGenerationPrompt = true
+                        )
+                    } else {
+                        ctx.applyJinjaChatTemplate(
+                            messagesJson, request.template, request.toolsJson, request.enableThinking,
+                            request.reasoningEffort, addGenerationPrompt = true
+                        )
+                    }
+                    check(currentPrompt.isNotBlank()) { "Failed to render GGUF tool results with the selected chat template" }
+                    templateRequest = request.copy(messagesJson = messagesJson, prompt = currentPrompt)
+                } else {
+                    currentPrompt = buildString {
+                        append(currentPrompt)
+                        append(
+                            GgufToolCallParser.toolCallTurnText(
+                                Gemma4ThinkingParser.stripThinkingForModelPrompt(normalizedRoundText),
+                                isGemma4 = isGemma4
+                            )
+                        )
+                        append(toolResponseBlock)
+                    }
+                    templateRequest = null
                 }
                 withContext(Dispatchers.IO) {
                     ctx.clearKvCache()

@@ -14,6 +14,8 @@ object LlamaBridge {
 
     private const val TAG = "LlamaBridge"
 
+    external fun nativeTemplateSupportsTools(chatTemplate: String): Boolean
+
     @Volatile
     private var libraryLoaded: Boolean = false
 

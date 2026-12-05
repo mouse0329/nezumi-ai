@@ -1002,6 +1002,8 @@ MarkItDown が各 Office / PDF 形式の読み取りに利用する Python ラ�
     <string name="preset_edit_tool_calling_label">ツール呼び出し</string>
     <string name="preset_edit_tool_calling_desc">有効時のみプリセットにツールを表示・適用します</string>
     <string name="preset_edit_tool_calling_disabled_desc">選択中のモデルはツール呼び出しが無効です。モデル設定から有効化してください</string>
+    <string name="preset_edit_tool_calling_unsupported_desc">選択中のモデルはツール呼び出しに対応していません。</string>
+    <string name="preset_edit_tool_calling_probe_failed">モデルのツール対応を確認できませんでした。モデルを確認してください。</string>
     <string name="preset_edit_tools_label">ツール</string>
     <string name="preset_edit_mcp_server_label">MCP サーバー</string>
     <string name="preset_edit_mcp_servers_unregistered">未登録</string>

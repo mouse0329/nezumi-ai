@@ -1,5 +1,6 @@
 package com.nezumi_ai.data.inference
 
+import com.nezumi_ai.utils.GgufMetadataReader
 import com.nezumi_ai.data.inference.cloud.*  // *ForContext 拡張関数 (shared/androidMain) の解決用
 
 import android.content.Context
@@ -562,6 +563,7 @@ object ModelFileManager {
             val outFile = File(importedDir, finalName)
             if (outFile.isFile && outFile.canRead() && outFile.length() > 0L) {
                 Log.d(TAG, "HF file already exists, skipping download: ${outFile.name}")
+                cacheToolSupportAfterImport(context, outFile)
                 onProgress?.invoke(outFile.length(), outFile.length())
                 return@runCatching outFile
             }
@@ -609,7 +611,21 @@ object ModelFileManager {
             // キャッシュを破棄して、モデル管理画面・プリセット画面へ即時反映させる。
             invalidateImportedListCache()
             com.nezumi_ai.data.preset.PresetModelCatalog.invalidateCache()
+            cacheToolSupportAfterImport(context, outFile)
             outFile
+        }
+    }
+
+    suspend fun cacheToolSupportAfterImport(context: Context, file: File) {
+        val isGguf = file.name.endsWith(".gguf", ignoreCase = true)
+        if (!isGguf && !file.name.endsWith(".litertlm", ignoreCase = true)) return
+        if (isGguf && GgufMetadataReader.isMmprojFile(file)) return
+        try {
+            ModelToolSupport.isSupported(context, file.absolutePath)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not cache tool support for imported model: ${file.name}", e)
         }
     }
 

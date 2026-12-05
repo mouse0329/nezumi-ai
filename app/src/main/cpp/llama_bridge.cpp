@@ -920,6 +920,13 @@ static void rebuild_sampler(NezumiLlamaCtx *nc, float temperature, float top_p, 
 
 static std::string token_to_piece(NezumiLlamaCtx *nc, llama_token token)
 {
+    if (nc->chat_params_valid)
+    {
+        const std::string special_piece = common_token_to_piece(nc->ctx, token, /* special */ true);
+        const auto &preserved = nc->chat_params.preserved_tokens;
+        if (std::find(preserved.begin(), preserved.end(), special_piece) != preserved.end())
+            return special_piece;
+    }
     return common_token_to_piece(nc->ctx, token, /* special */ false);
 }
 
@@ -1101,19 +1108,7 @@ static std::vector<common_chat_msg> parse_messages_json(const std::string &messa
     std::vector<common_chat_msg> msgs;
     try
     {
-        auto arr = nlohmann::ordered_json::parse(messages_json);
-        if (!arr.is_array())
-        {
-            LOGE("parse_messages_json: not an array");
-            return msgs;
-        }
-        for (const auto &m : arr)
-        {
-            common_chat_msg msg;
-            msg.role = m.value("role", "");
-            msg.content = m.value("content", "");
-            msgs.push_back(std::move(msg));
-        }
+        msgs = common_chat_msgs_parse_oaicompat(common_json::parse(messages_json));
     }
     catch (const std::exception &e)
     {
@@ -1123,22 +1118,17 @@ static std::vector<common_chat_msg> parse_messages_json(const std::string &messa
 }
 
 // OpenAI 互換の tools 配列 JSON 文字列を common_chat_tool 列に変換する。
-// 空文字 / null / パース失敗時は空配列 (ツールなし = 従来動作) にフォールバックする
-// 後方互換を維持する。
 static std::vector<common_chat_tool> parse_tools_json(const std::string &tools_json)
 {
     if (tools_json.empty())
         return {};
-    try
-    {
-        auto arr = common_json::parse(tools_json);
-        return common_chat_tools_parse_oaicompat(arr);
-    }
-    catch (const std::exception &e)
-    {
-        LOGE("parse_tools_json: %s", e.what());
-        return {};
-    }
+    return common_chat_tools_parse_oaicompat(common_json::parse(tools_json));
+}
+
+static void validate_template_tools(const common_chat_templates *templates, const std::vector<common_chat_tool> &tools)
+{
+    if (!tools.empty() && !common_chat_templates_get_caps(templates).value("supports_tools", false))
+        throw std::invalid_argument("The selected GGUF chat template does not support tool definitions");
 }
 
 // ─── ライフサイクル ───────────────────────────────────────────────
@@ -2454,6 +2444,29 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeCompleteWithMedia(
 
 // ─── チャットテンプレート ─────────────────────────────────────────
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeTemplateSupportsTools(
+    JNIEnv *env, jobject /* obj */, jstring j_chat_template)
+{
+    const char *chars = env->GetStringUTFChars(j_chat_template, nullptr);
+    if (!chars)
+        return JNI_FALSE;
+    std::string source(chars);
+    env->ReleaseStringUTFChars(j_chat_template, chars);
+    try
+    {
+        auto templates = common_chat_templates_init(nullptr, source);
+        return common_chat_templates_get_caps(templates.get()).value("supports_tools", false)
+                   ? JNI_TRUE : JNI_FALSE;
+    }
+    catch (const std::exception &e)
+    {
+        LOGE("nativeTemplateSupportsTools: %s", e.what());
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), e.what());
+        return JNI_FALSE;
+    }
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeApplyGgufChatTemplate(
     JNIEnv *env,
@@ -2486,7 +2499,6 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeApplyGgufChatTemplate(
     // レンダリングする (Kotlin 側のハードコード指示文は不要になる)。
     // tool_choice / parallel_tool_calls は struct のデフォルト
     // (AUTO / false) のまま使う。
-    inputs.tools = parse_tools_json(tools_json);
     inputs.add_generation_prompt = add_generation_prompt;
     inputs.use_jinja = true;
     inputs.enable_thinking = enable_thinking;
@@ -2503,6 +2515,8 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeApplyGgufChatTemplate(
 
     try
     {
+        inputs.tools = parse_tools_json(tools_json);
+        validate_template_tools(nc->chat_templates, inputs.tools);
         common_chat_params params = common_chat_templates_apply(nc->chat_templates, inputs);
         // パース用に params 全体をキャッシュ (旧 rnllama の gguf_chat_params と同等)
         nc->chat_params = params;
@@ -2513,7 +2527,8 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeApplyGgufChatTemplate(
     catch (const std::exception &e)
     {
         LOGE("nativeApplyGgufChatTemplate: %s", e.what());
-        return env->NewStringUTF("");
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), e.what());
+        return nullptr;
     }
 }
 
@@ -2548,7 +2563,6 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeApplyJinjaChatTemplate(
     inputs.messages = parse_messages_json(messages_json);
     // GGUF 内蔵テンプレート経路 (nativeApplyGgufChatTemplate) と同様に
     // tools を jinja へ委譲する。空なら従来通りツールなしでレンダリング。
-    inputs.tools = parse_tools_json(tools_json);
     inputs.add_generation_prompt = add_generation_prompt;
     inputs.use_jinja = true;
     inputs.enable_thinking = enable_thinking;
@@ -2571,6 +2585,8 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeApplyJinjaChatTemplate(
             LOGE("nativeApplyJinjaChatTemplate: failed to init template");
             return env->NewStringUTF("");
         }
+        inputs.tools = parse_tools_json(tools_json);
+        validate_template_tools(tmpls, inputs.tools);
         common_chat_params params = common_chat_templates_apply(tmpls, inputs);
         // 明示テンプレートでも同様にキャッシュし、対応パーサーで分離できるようにする
         nc->chat_params = params;
@@ -2581,7 +2597,8 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeApplyJinjaChatTemplate(
     catch (const std::exception &e)
     {
         LOGE("nativeApplyJinjaChatTemplate: %s", e.what());
-        return env->NewStringUTF("");
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), e.what());
+        return nullptr;
     }
 }
 

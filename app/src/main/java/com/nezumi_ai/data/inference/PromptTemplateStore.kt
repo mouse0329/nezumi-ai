@@ -98,6 +98,11 @@ object PromptTemplateStore {
         val customTemplate: String = ""
     )
 
+    fun editableSelection(selection: TemplateSelection): TemplateSelection {
+        val builtin = BUILTIN_TEMPLATES.firstOrNull { it.id == selection.mode } ?: return selection
+        return TemplateSelection(mode = MODE_CUSTOM, customTemplate = builtin.template)
+    }
+
     data class BuiltinTemplate(
         val id: String,
         val displayName: String,

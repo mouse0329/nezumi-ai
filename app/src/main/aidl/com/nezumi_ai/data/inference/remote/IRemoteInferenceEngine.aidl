@@ -109,6 +109,9 @@ interface IRemoteInferenceEngine {
     /** forceReset() 相当 (Engine.close() を経ない強制無効化)。 */
     void forceReset(IRemoteResultCallback callback);
 
+    /** Probe tool support without loading a model into an inference engine. */
+    void probeToolCallingSupport(String modelPath, String chatTemplate, IRemoteStringCallback callback);
+
     // ─── プロセス管理 ──────────────────────────────────────────
 
     /**

@@ -1148,6 +1148,8 @@ Used by the web page fetch tool to convert fetched HTML into Markdown. Version u
     <string name="preset_edit_tool_calling_label">Tool calling</string>
     <string name="preset_edit_tool_calling_desc">Only applies tools to presets when enabled</string>
     <string name="preset_edit_tool_calling_disabled_desc">The selected model does not support tool calling. Enable it in model settings.</string>
+    <string name="preset_edit_tool_calling_unsupported_desc">The selected model does not support tool calling.</string>
+    <string name="preset_edit_tool_calling_probe_failed">Could not check tool support. Check the model file.</string>
     <string name="preset_edit_tools_label">Tools</string>
     <string name="preset_edit_mcp_server_label">MCP server</string>
     <string name="preset_edit_mcp_servers_unregistered">Not registered</string>

@@ -463,12 +463,6 @@ internal class GenerationCoordinator(
             val answerBuilder = StringBuilder()
             val thinkingBuilder = StringBuilder()
             var nativeThinkingStream = false
-            // Only seed a synthetic `<think>` opener when the selected model family actually uses
-            // assistant-side `<think>...</think>` prefilling. Qwen uses `/think` appended to the
-            // last user turn, and Gemma uses a global `<|think|>` prefix instead; seeding `<think>`
-            // for those models would misparse their outputs.
-            // ネイティブ (GGUF chat_template) 適用中はテンプレート側が prefill を制御するため、
-            // Kotlin 側の `<think>` seed は二重適用になるので抑制する。
             val nativeGgufTemplateActive =
                 vm.isGgufEngineModel(engineModelName) &&
                     !GgufFormatResolver.resolveChatTemplateText(vm.appContext, engineModelName).isNullOrBlank() &&
@@ -477,28 +471,10 @@ internal class GenerationCoordinator(
                 GgufFormatResolver.resolveMarkupSpec(engineModelName, vm.appContext)
             }.getOrDefault(ChatMarkupSpec.DEFAULT)
             val isGgufStream = vm.isGgufEngineModel(engineModelName)
-            val resolvedThinkStyle = markupSpec.thinkingStyle
-                ?: ModelNameHeuristics.resolveThinkingPromptStyle(
-                    modelPathOrName = engineModelName,
-                    chatTemplate = GgufFormatResolver.resolveChatTemplateText(vm.appContext, engineModelName),
-                )
-            val usesThinkPrefill =
-                resolvedThinkStyle == ModelNameHeuristics.ThinkingPromptStyle.ASSISTANT_TAG ||
-                    resolvedThinkStyle == ModelNameHeuristics.ThinkingPromptStyle.GEMMA4_CHANNEL ||
-                    resolvedThinkStyle == ModelNameHeuristics.ThinkingPromptStyle.QWEN_ASSISTANT_PREFILL
             val promptOpenedThink =
                 config.enableThinking &&
                     vm.isGgufEngineModel(engineModelName) &&
                     ModelNameHeuristics.promptEndsWithOpenThink(promptForModel)
-            val implicitThinkPrefill =
-                config.enableThinking &&
-                    vm.isGgufEngineModel(engineModelName) &&
-                    usesThinkPrefill &&
-                    !nativeGgufTemplateActive &&
-                    !promptOpenedThink
-            if (implicitThinkPrefill) {
-                answerBuilder.append("<think>\n")
-            }
             fun rawForThinkParse(raw: String): String {
                 if (!promptOpenedThink) return raw
                 if (markupSpec.containsThinkingOpen(raw)) return raw
@@ -507,7 +483,7 @@ internal class GenerationCoordinator(
             fun treatUnmarkedAsThinking(raw: String): Boolean {
                 if (!config.enableThinking || !isGgufStream) return false
                 if (markupSpec.containsThinkingClose(raw)) return false
-                return markupSpec.containsThinkingOpen(raw) || implicitThinkPrefill || promptOpenedThink
+                return markupSpec.containsThinkingOpen(raw) || promptOpenedThink
             }
             var lastPersistedContent = ""
             var lastPersistedThinking: String? = null
@@ -1237,7 +1213,7 @@ internal class GenerationCoordinator(
                     content = restoredMerged.second,
                     raw = rawForThinkParse(answerBuilder.toString()),
                     spec = markupSpec,
-                    implicitPrefill = implicitThinkPrefill || promptOpenedThink,
+                    implicitPrefill = promptOpenedThink,
                     keepUnmarkedAsThinking = config.enableThinking,
                 )
                 val deduped = ThinkingLeakSalvage.stripDuplicateThinkingFromContent(

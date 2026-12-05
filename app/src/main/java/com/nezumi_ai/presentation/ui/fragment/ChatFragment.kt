@@ -1676,12 +1676,7 @@ class ChatFragment : Fragment() {
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewModel.chatSessionDisableThinking.collect { disabled ->
-                thinkingToggleChecked = disabled
-                thinkingToggleText = if (disabled) {
-                    getString(R.string.chat_thinking_off_for_session)
-                } else {
-                    getString(R.string.chat_thinking_follow_settings)
-                }
+                updateThinkingToggleSelection(disabled)
             }
         }
 
@@ -2505,6 +2500,15 @@ class ChatFragment : Fragment() {
         thinkingToggleEnabled = !isModelLoadingNow && thinkingToggleSwitchable
     }
 
+    private fun updateThinkingToggleSelection(disabled: Boolean) {
+        thinkingToggleChecked = disabled && thinkingToggleSwitchable
+        thinkingToggleText = if (thinkingToggleChecked) {
+            getString(R.string.chat_thinking_off_for_session)
+        } else {
+            getString(R.string.chat_thinking_follow_settings)
+        }
+    }
+
     private fun updateThinkingToggleVisibility() {
         val modelKey = currentModelKey
         val ctx = requireContext().applicationContext
@@ -2525,10 +2529,7 @@ class ChatFragment : Fragment() {
                 thinkingToggleSwitchable = thinkingSwitchable
                 thinkingEffortVisible = thinkingEffortSupported
                 attachmentEffortLevels = effortLevels
-                // 常時 Thinking モデルはセッション側も OFF に残さない（トーストなし）
-                if (modelSupportsThinking && !thinkingSwitchable) {
-                    viewModel.ensureAlwaysOnThinkingSession(modelKey)
-                }
+                updateThinkingToggleSelection(viewModel.chatSessionDisableThinking.value)
                 renderThinkingToggleState()
             }
         }

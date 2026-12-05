@@ -129,7 +129,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.platform.LocalUriHandler
-import com.nezumi_ai.data.inference.GgufFormatResolver
 import com.nezumi_ai.data.inference.PromptTemplateStore
 import com.nezumi_ai.utils.GgufMetadataReader
 import com.nezumi_ai.data.inference.MemoryEstimator
@@ -376,6 +375,7 @@ open class ModelSettingsFragment : Fragment() {
                         if (file.name.lowercase().endsWith(".gguf")) {
                             runCatching { GgufMetadataReader.readSummary(file) }
                         }
+                        ModelFileManager.cacheToolSupportAfterImport(requireContext(), file)
                         file
                     }
                     // インポート時に厳密判定: 拡張子 .mmproj、または GGUF メタデータが mmproj
@@ -3201,22 +3201,25 @@ open class ModelSettingsFragment : Fragment() {
         modelSettingsDialogModel = model
         capabilityDialogRepoMmprojCandidates = emptyList()
         // プロンプトテンプレート選択をロード
-        val tplSel = PromptTemplateStore.getSelection(requireContext(), model.path)
-        // 二択化に伴う移行: 旧ビルトイン id (llama3 / chatml 等) が残っていても
-        // MODE_AUTO (= GGUF メタデータのテンプレート) に読み替えて表示・保存する。
-        capabilityDialogTemplateMode = when (tplSel.mode) {
-            PromptTemplateStore.MODE_CUSTOM -> PromptTemplateStore.MODE_CUSTOM
-            else -> PromptTemplateStore.MODE_AUTO
-        }
+        val tplSel = PromptTemplateStore.editableSelection(
+            PromptTemplateStore.getSelection(requireContext(), model.path)
+        )
+        capabilityDialogTemplateMode = tplSel.mode
         capabilityDialogTemplateCustom = tplSel.customTemplate
         capabilityDialogTemplateError = null
         capabilityDialogTemplateExpanded = tplSel.mode != PromptTemplateStore.MODE_AUTO
         viewLifecycleOwner.lifecycleScope.launch {
             val autoTemplate = withContext(Dispatchers.IO) {
-                runCatching {
-                    GgufFormatResolver.resolveChatTemplateText(requireContext(), model.path)
-                }.getOrNull()
+                if (model.path.endsWith(".gguf", ignoreCase = true)) {
+                    runCatching {
+                        GgufMetadataReader.readChatTemplate(File(model.path))
+                    }.onFailure { Log.w("ModelSettings", "Failed to read GGUF chat template", it) }
+                        .getOrNull()
+                } else {
+                    null
+                }
             }
+            if (modelSettingsDialogModel != model) return@launch
             capabilityDialogCachedAutoTemplate = autoTemplate
             val thinkingDefined = dialogTemplateDeclaresThinking()
             capabilityDialogThinkingDefined = thinkingDefined
@@ -3304,7 +3307,8 @@ open class ModelSettingsFragment : Fragment() {
                     requireContext(),
                     model.path,
                     newCapabilities,
-                    persistThinking = capabilityDialogThinkingDefined
+                    persistThinking = capabilityDialogThinkingDefined,
+                    persistToolCalling = model.path.endsWith(".task", ignoreCase = true)
                 )
                 if (isGguf) {
                     settingsRepository.updateStopTokensForModel(model.path, tokens)
