@@ -111,9 +111,13 @@ import com.nezumi_ai.BuildConfig
 import com.nezumi_ai.R
 import com.nezumi_ai.presentation.ui.widget.ClipboardAwareEditText
 import com.nezumi_ai.presentation.ui.screen.ChatScreen
+import com.nezumi_ai.presentation.ui.screen.ChatMentionOption
 import com.nezumi_ai.presentation.navigation.AppRoute
 import com.nezumi_ai.data.database.NezumiAiDatabase
 import com.nezumi_ai.data.inference.ModelFileManager
+import com.nezumi_ai.data.inference.NezumiTool
+import com.nezumi_ai.data.inference.ToolPreferences
+import com.nezumi_ai.data.inference.McpToolPromptBuilder
 import com.nezumi_ai.data.inference.stripGemmaTokens
 import com.nezumi_ai.data.inference.stripTxtFileBlocks
 import com.nezumi_ai.data.inference.stripVideoBlocks
@@ -174,6 +178,78 @@ class ChatFragment : Fragment() {
         )
     }
 
+    private suspend fun buildMentionOptions(
+        context: android.content.Context,
+        toolCallingEnabled: Boolean
+    ): List<ChatMentionOption> {
+        if (!toolCallingEnabled) return emptyList()
+        val skills = viewModel.mentionableSkillsForCurrentPreset().map { skill ->
+            ChatMentionOption(
+                kind = "スキル",
+                displayName = skill.name,
+                promptText = "skill ${skill.name}",
+                searchText = skill.name
+            )
+        }
+        val enabledTools = ToolPreferences(context).getEnabledTools()
+        val builtInTools = enabledTools.filter { tool ->
+            when (tool) {
+                NezumiTool.LIST_ALARMS ->
+                    NezumiTool.SET_ALARM in enabledTools || NezumiTool.DISMISS_ALARM in enabledTools
+                NezumiTool.LIST_TIMERS ->
+                    NezumiTool.START_TIMER in enabledTools || NezumiTool.STOP_TIMER in enabledTools
+                else -> true
+            }
+        }.map { tool ->
+            val toolName = when (tool) {
+                NezumiTool.GET_TIME -> "getCurrentTime"
+                NezumiTool.GET_BATTERY -> "getBatteryLevel"
+                NezumiTool.SET_ALARM -> "setAlarm"
+                NezumiTool.DISMISS_ALARM -> "dismissAlarm"
+                NezumiTool.LIST_ALARMS -> "listAlarms"
+                NezumiTool.FLASHLIGHT -> "setFlashlight"
+                NezumiTool.START_TIMER -> "startTimer"
+                NezumiTool.STOP_TIMER -> "stopTimer"
+                NezumiTool.LIST_TIMERS -> "listTimers"
+                NezumiTool.GENERATE_IMAGE -> "generateImage"
+                NezumiTool.SEARCH_MEMORY -> "searchMemory"
+                NezumiTool.SAVE_MEMORY -> "saveMemory"
+                NezumiTool.WEB_SEARCH -> "webSearch"
+                NezumiTool.WEB_FETCH -> "webFetch"
+                NezumiTool.CONVERT_MD_TO_DOCUMENT -> "convertMdToDocument"
+            }
+            ChatMentionOption(
+                kind = "ツール",
+                displayName = tool.displayName,
+                promptText = "Tool $toolName",
+                searchText = "$toolName ${tool.displayName}"
+            )
+        }
+        val imageModelTool = if (NezumiTool.GENERATE_IMAGE in enabledTools) {
+            listOf(
+                ChatMentionOption(
+                    kind = "ツール",
+                    displayName = "画像モデル一覧",
+                    promptText = "Tool listSdModels",
+                    searchText = "listSdModels 画像モデル一覧"
+                )
+            )
+        } else {
+            emptyList()
+        }
+        val mcpTools = McpToolPromptBuilder.resolveTools(context).map { tool ->
+            val displayName = "${tool.serverName}: ${tool.name}"
+            ChatMentionOption(
+                kind = "ツール",
+                displayName = displayName,
+                promptText = "Tool ${tool.qualifiedName}",
+                searchText = "${tool.qualifiedName} ${tool.name} ${tool.serverName}",
+                aliases = listOf(tool.qualifiedName, tool.name, displayName)
+            )
+        }
+        return skills + builtInTools + imageModelTool + mcpTools
+    }
+
     private fun modelDisplaySuffix(label: String): String =
         if (label.length <= MODEL_NAME_DISPLAY_CHARS) label
         else label.take(MODEL_NAME_DISPLAY_CHARS).trimEnd() + "…"
@@ -208,6 +284,7 @@ class ChatFragment : Fragment() {
     private var showMessagesLoadingState by mutableStateOf(false)
     private var showEmptyStateFlag by mutableStateOf(false)
     private var toolProgressVisible by mutableStateOf(false)
+    private var chatMentionOptions by mutableStateOf(emptyList<ChatMentionOption>())
     // 画像生成の確認ダイアログは ViewModel 初期化後にだけ Compose する。
     // setContent は onCreateView で登録されるが、viewModel 代入は onViewCreated なので、
     // このフラグが立つまで ImageGenConfirmationDialog を合成しない。
@@ -980,6 +1057,7 @@ class ChatFragment : Fragment() {
                         isRecording = isRecordingState,
                         recordingElapsedText = recordingElapsedTextState,
                         recordingWaveHeights = recordingWaveHeightsState,
+                        mentionOptions = chatMentionOptions,
                         onSendClick = { onSendClicked() },
                         onMediaMenuClick = { onMediaMenuClicked() },
                         onMicClick = { onMicClicked() },
@@ -2051,10 +2129,12 @@ class ChatFragment : Fragment() {
             val newShowTtft = PreferencesHelper.isShowTtft(ctx)
             val currentPresetId = presetSelectionKey(ctx)
             val preset = presetRepository.getCurrentPreset()
+            val mentionOptions = buildMentionOptions(ctx, preset?.toolCallingEnabled == true)
 
             withContext(Dispatchers.Main) {
                 if (!isAdded || !isViewCreated) return@withContext
                 modelOptions = options
+                chatMentionOptions = mentionOptions
                 updateModelNameText(viewModel.selectedModel.value)
                 refreshCurrentBackendType()
                 updateMediaAvailability(currentModelKey)

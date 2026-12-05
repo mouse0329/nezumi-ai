@@ -3583,6 +3583,11 @@ class ChatViewModel(
         return SkillRepository(appContext).scan().skills.filterNot { it.name in hidden }
     }
 
+    suspend fun mentionableSkillsForCurrentPreset(): List<Skill> {
+        val enableToolCalling = presetRepository?.getCurrentPreset()?.toolCallingEnabled == true
+        return availableSkillsForCurrentPreset(enableToolCalling).filterNot { it.invalid }
+    }
+
     private fun shouldExcludeFromModelContext(msg: MessageEntity): Boolean =
         promptBuilding.shouldExcludeFromModelContext(msg)
 
