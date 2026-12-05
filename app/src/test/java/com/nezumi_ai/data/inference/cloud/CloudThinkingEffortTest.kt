@@ -40,9 +40,10 @@ class CloudThinkingEffortTest {
         )
         assertFalse(CloudThinkingEffort.controlForModel("cloud:gemini:gemini-2.0-flash").showToggle)
         assertEquals(
-            listOf("low", "medium", "high"),
+            listOf("minimal", "low", "medium", "high"),
             CloudThinkingEffort.levelsForModel("cloud:openai:gpt-5")
         )
+        assertFalse(CloudThinkingEffort.controlForModel("cloud:openai:gpt-5").canDisable)
         assertFalse(CloudThinkingEffort.controlForModel("cloud:openai:gpt-4o").showToggle)
         // Sonnet 4.5 は budget。Opus 4.5 は effort に max が無い。Haiku 3.5 は非対応。
         assertEquals(
@@ -82,6 +83,8 @@ class CloudThinkingEffortTest {
         assertTrue(CloudThinkingEffort.geminiSupportsThinkingLevel("gemini-3-flash"))
         assertFalse(CloudThinkingEffort.openaiSupportsReasoningEffort("gpt-4o"))
         assertTrue(CloudThinkingEffort.openaiSupportsReasoningEffort("gpt-5"))
+        assertFalse(CloudThinkingEffort.openaiSupportsReasoningEffort("gpt-5-chat-latest"))
+        assertFalse(CloudThinkingEffort.openaiSupportsReasoningEffort("gpt-image-1"))
         assertFalse(CloudThinkingEffort.claudeSupportsEffort("claude-3-5-haiku-latest"))
         assertFalse(CloudThinkingEffort.claudeSupportsEffort("claude-sonnet-4-5"))
         assertTrue(CloudThinkingEffort.claudeSupportsEffort("claude-opus-4-5"))
@@ -89,5 +92,66 @@ class CloudThinkingEffortTest {
         assertEquals(1023, CloudThinkingEffort.claudeBudgetTokens("high", 1024))
         assertEquals(0, CloudThinkingEffort.geminiBudgetTokens("gemini-2.5-flash", false, "high"))
         assertEquals(1024, CloudThinkingEffort.geminiBudgetTokens("gemini-2.5-pro", false, "low"))
+    }
+
+    @Test
+    fun openaiEffortStagesMatchTheModelAndHideUnsupported() {
+        assertEquals(
+            listOf("low", "medium", "high"),
+            CloudThinkingEffort.levelsForModel("cloud:openai:gpt-5.1")
+        )
+        assertTrue(CloudThinkingEffort.controlForModel("cloud:openai:gpt-5.1").canDisable)
+        assertEquals(
+            listOf("low", "medium", "high", "xhigh"),
+            CloudThinkingEffort.levelsForModel("cloud:openai:gpt-5.2")
+        )
+        assertEquals(
+            listOf("low", "medium", "high", "xhigh"),
+            CloudThinkingEffort.levelsForModel("cloud:openai:gpt-5.4")
+        )
+        assertEquals(
+            listOf("medium", "high", "xhigh"),
+            CloudThinkingEffort.levelsForModel("cloud:openai:gpt-5.4-pro")
+        )
+        assertEquals(listOf("high"), CloudThinkingEffort.levelsForModel("cloud:openai:gpt-5-pro"))
+        assertEquals(
+            listOf("low", "medium", "high", "xhigh", "max"),
+            CloudThinkingEffort.levelsForModel("cloud:openai:gpt-6-luna")
+        )
+        assertTrue(CloudThinkingEffort.controlForModel("cloud:openai:gpt-6-luna").canDisable)
+        assertEquals(
+            listOf("low", "medium", "high", "xhigh", "max"),
+            CloudThinkingEffort.levelsForModel("cloud:openai:gpt-6-astra")
+        )
+        assertFalse(CloudThinkingEffort.controlForModel("cloud:openai:gpt-6-astra").canDisable)
+        assertFalse(CloudThinkingEffort.controlForModel("cloud:openai:gpt-6.1-sol").canDisable)
+        assertFalse(CloudThinkingEffort.controlForModel("cloud:openai:gpt-6.2-sol").canDisable)
+        assertTrue(CloudThinkingEffort.controlForModel("cloud:openai:gpt-6.1-terra").canDisable)
+        assertFalse(CloudThinkingEffort.controlForModel("cloud:openai:gpt-5-chat-latest").showToggle)
+        assertTrue(CloudThinkingEffort.levelsForModel("cloud:openai:gpt-5-chat-latest").isEmpty())
+        assertFalse(CloudThinkingEffort.controlForModel("cloud:openai:gpt-5.5-cyber").showToggle)
+        assertFalse(CloudThinkingEffort.openaiSupportsReasoningEffort("o1-preview"))
+        assertTrue(CloudThinkingEffort.openaiSupportsReasoningEffort("o3-mini"))
+        assertFalse(CloudThinkingEffort.controlForModel("cloud:openai:o3-mini").canDisable)
+        assertEquals("none", CloudThinkingEffort.openaiRequestEffort("gpt-6-luna", false, "high"))
+        assertEquals("high", CloudThinkingEffort.openaiRequestEffort("gpt-6-luna", true, "high"))
+        assertEquals("xhigh", CloudThinkingEffort.openaiRequestEffort("gpt-6-luna", true, "xhigh"))
+        assertEquals("max", CloudThinkingEffort.openaiRequestEffort("gpt-6-luna", true, "max"))
+        assertEquals("low", CloudThinkingEffort.openaiRequestEffort("gpt-6-astra", false, "none"))
+        assertEquals("minimal", CloudThinkingEffort.openaiRequestEffort("gpt-5", true, "minimal"))
+        assertEquals(null, CloudThinkingEffort.openaiRequestEffort("gpt-5-chat-latest", true, "high"))
+        assertEquals(null, CloudThinkingEffort.openaiRequestEffort("gpt-4o", true, "high"))
+        assertTrue(CloudThinkingEffort.openaiAllowsSamplingParams("gpt-6-luna", false, "high"))
+        assertFalse(CloudThinkingEffort.openaiAllowsSamplingParams("gpt-6-luna", true, "high"))
+        assertFalse(CloudThinkingEffort.openaiAllowsSamplingParams("gpt-6-astra", false, "low"))
+        assertTrue(CloudThinkingEffort.openaiAllowsSamplingParams("gpt-4o", true, "high"))
+        assertTrue(CloudThinkingEffort.openaiUsesMaxCompletionTokens("gpt-5-chat-latest"))
+        assertTrue(CloudThinkingEffort.openaiUsesMaxCompletionTokens("gpt-6-luna"))
+        assertFalse(CloudThinkingEffort.openaiUsesMaxCompletionTokens("gpt-4o"))
+        assertFalse(CloudThinkingEffort.openaiUsesMaxCompletionTokens("qwen3"))
+        assertFalse(CloudThinkingEffort.controlForModel("cloud:gemini:gemini-2.5-flash-image").showToggle)
+        assertFalse(
+            CloudThinkingEffort.controlForModel("cloud:gemini:gemini-2.5-flash-native-audio").showToggle
+        )
     }
 }

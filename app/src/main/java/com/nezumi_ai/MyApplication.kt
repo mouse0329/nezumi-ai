@@ -68,6 +68,9 @@ class MyApplication : Application() {
         //   onLocalInferenceUsed() のどちらかが呼ばれたときのみ。
         //   （推論機能を一度も使わない限り、SDKは一切初期化されない）
         com.nezumi_ai.utils.TelemetryGate.initHooks(this)
+        // メインから llama_bridge を載せず、メモリ見積もりを :gguf に回す。
+        com.nezumi_ai.data.inference.MemoryEstimateRemote.install(this)
+
 
         // 未捕捉例外ハンドラは最早期に登録しておく。
         //   以降の初期化コードを含め、プロセス内のあらゆるクラッシュを

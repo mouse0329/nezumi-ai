@@ -43,7 +43,7 @@ data class InferenceConfig(
     // Performance optimization settings
     val mtpEnabled: Boolean = false,  // Multi-Token Prediction (投機的デコーディング)
     val mtpDraftTokens: Int = 5,  // MTP draft token count (1-16)
-    val flashAttentionEnabled: Boolean = false,  //  Android 既定は off
+    val flashAttentionEnabled: Boolean = true,  // llama.rn 相当。既定 off だと prefill が遅い
     val dynamicBatchSizeEnabled: Boolean = true,  // 動的バッチサイズ調整
     val promptBatchSize: Int = 512,  // プロンプト処理用バッチサイズ
     val generationBatchSize: Int = 128,  // トークン生成用バッチサイズ
@@ -107,9 +107,11 @@ data class InferenceConfig(
         const val DEFAULT_MAX_TOOL_ROUNDS = 5
 
         fun getDefaultThreadCount(): Int {
-            //  既定は 4。コア数が少ない端末では上限を超えない。
+            // llama.rn 既定に合わせる: 4 コア機は 2、それ以外は最大 4（性能コア想定）。
+            // Android 実機の性能クラスタ数は CpuCompatibility.performanceCoreCount 側で上書きする。
             val availableCores = availableProcessorCount().coerceAtLeast(MIN_THREADS)
-            return 4.coerceIn(MIN_THREADS, availableCores)
+            val llamaRnDefault = if (availableCores <= 4) availableCores.coerceAtMost(2).coerceAtLeast(MIN_THREADS) else 4
+            return llamaRnDefault.coerceIn(MIN_THREADS, availableCores)
         }
 
         fun getMaxThreadCount(): Int {

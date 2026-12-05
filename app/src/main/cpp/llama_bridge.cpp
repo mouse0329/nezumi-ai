@@ -26,20 +26,28 @@
 
 #include <jni.h>
 #include <android/log.h>
+#include <dlfcn.h>
+#include <stdio.h>
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <fstream>
 #include <mutex>
+#include <sched.h>
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
+#include <sys/resource.h>
 
 #include "llama.h"
+#include "ggml-backend.h"
 #include "common.h"
 #include "sampling.h"
 #include "chat.h"
@@ -48,10 +56,87 @@
 #include "mtmd-helper.h"
 #include "llama_diag.h"
 
+
+
 #define LOG_TAG "llama_bridge"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+// llama.rn の set_best_cores 相当。:gguf プロセスを高速コアに寄せる。
+// GPU 設定は触らない。ユーザーが指定したスレッド数分だけ最速コアを使う。
+static void nezumi_pin_process_to_fast_cores(int n_threads)
+{
+    if (n_threads <= 0)
+        return;
+    const int max_threads = static_cast<int>(std::thread::hardware_concurrency());
+    if (max_threads <= 0)
+        return;
+
+    std::vector<std::pair<int, int>> cores; // (max_freq, cpu_id)
+    cores.reserve(static_cast<size_t>(max_threads));
+    for (int i = 0; i < max_threads; ++i)
+    {
+        const std::string path =
+            "/sys/devices/system/cpu/cpu" + std::to_string(i) + "/cpufreq/cpuinfo_max_freq";
+        std::ifstream f(path);
+        int freq = 0;
+        if (f >> freq)
+            cores.emplace_back(freq, i);
+        else
+            cores.emplace_back(0, i);
+    }
+    std::sort(cores.rbegin(), cores.rend());
+
+    // 最低周波数クラスタ（LITTLE）はマスクから除外する。
+    // n_threads が性能コア数を超えても LITTLE に強制ピンしない（Off Grid / llama.rn 寄せ）。
+    // 例 Pixel 8a: 2.91/2.37 を残し 1.70 を落とす → 最大 5 コアに限定。
+    int min_freq = cores.empty() ? 0 : cores.back().first;
+    int max_freq = cores.empty() ? 0 : cores.front().first;
+    std::vector<std::pair<int, int>> perf;
+    perf.reserve(cores.size());
+    for (const auto &c : cores)
+    {
+        if (max_freq == min_freq || c.first > min_freq)
+            perf.push_back(c);
+    }
+    if (perf.empty())
+        perf = cores;
+
+    // ピン留め対象は性能コアだけ。n_threads が多い場合は共有させる。
+    const int use = std::min(static_cast<int>(perf.size()),
+                             std::max(n_threads, 1));
+    // ただし mask サイズは perf 全体（n_threads 未満でも全 big/mid を許可）
+    const int mask_n = static_cast<int>(perf.size());
+
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int i = 0; i < mask_n; ++i)
+        CPU_SET(perf[static_cast<size_t>(i)].second, &set);
+
+    if (sched_setaffinity(0, sizeof(set), &set) != 0)
+    {
+        LOGW("nezumi_pin_process_to_fast_cores: sched_setaffinity failed errno=%d", errno);
+        return;
+    }
+    // 推論プロセスの優先度を少し上げる（root 不要の範囲）。
+    if (setpriority(PRIO_PROCESS, 0, -5) != 0)
+        LOGW("nezumi_pin_process_to_fast_cores: setpriority failed errno=%d", errno);
+
+    std::string msg = "pinned cpus=";
+    for (int i = 0; i < mask_n; ++i)
+    {
+        if (i)
+            msg += ',';
+        msg += std::to_string(perf[static_cast<size_t>(i)].second);
+        msg += "@";
+        msg += std::to_string(perf[static_cast<size_t>(i)].first);
+    }
+    LOGI("ANALYZE|cpu_affinity|n_threads=%d|perf_cores=%d|%s",
+         n_threads, mask_n, msg.c_str());
+    (void)use;
+}
+
 
 // コンテキスト溢れ時のシフト量（llama.cpp 系ツールの慣例: 半分捨てる）
 static constexpr float CONTEXT_SHIFT_DISCARD_RATIO = 0.5f;
@@ -81,6 +166,82 @@ static void nezumi_prepare_opencl_icd_paths()
     setenv("OCL_ICD_VENDORS",
            "/vendor/etc/OpenCL/vendors:/system/etc/OpenCL/vendors:/etc/OpenCL/vendors",
            0);
+}
+
+// libllama_bridge.so の隣（nativeLibraryDir）から libggml-cpu-*.so を選ぶ。
+// Android では実行ファイルが app_process なので、llama_backend_init の
+// 既定検索（実行ファイルのディレクトリ）ではバリアントに到達しない。
+static std::string nezumi_native_lib_dir()
+{
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void *>(&nezumi_native_lib_dir), &info) == 0 || info.dli_fname == nullptr)
+        return {};
+    std::string path(info.dli_fname);
+    const auto slash = path.find_last_of('/');
+    if (slash == std::string::npos)
+        return {};
+    return path.substr(0, slash);
+}
+
+static void nezumi_log_mapped_ggml_libs()
+{
+    FILE *maps = fopen("/proc/self/maps", "r");
+    if (maps == nullptr)
+    {
+        LOGW("ANALYZE|cpu_variant|event=maps_unavailable");
+        return;
+    }
+    std::vector<std::string> seen;
+    char line[1024];
+    while (fgets(line, sizeof(line), maps) != nullptr)
+    {
+        const char *so = std::strstr(line, "libggml-");
+        if (so == nullptr)
+            continue;
+        const char *end = std::strchr(so, ' ');
+        if (end == nullptr)
+            end = std::strchr(so, '\n');
+        if (end == nullptr)
+            continue;
+        std::string base(so, end);
+        const auto slash = base.find_last_of('/');
+        if (slash != std::string::npos)
+            base = base.substr(slash + 1);
+        if (std::find(seen.begin(), seen.end(), base) != seen.end())
+            continue;
+        seen.push_back(base);
+        LOGI("ANALYZE|cpu_variant|loaded=%s", base.c_str());
+    }
+    fclose(maps);
+    if (seen.empty())
+        LOGW("ANALYZE|cpu_variant|loaded=none|hint=libggml-cpu variant so was not packaged");
+}
+
+static void nezumi_load_dynamic_backends()
+{
+    const std::string dir = nezumi_native_lib_dir();
+    if (dir.empty())
+    {
+        LOGW("ANALYZE|cpu_variant|event=lib_dir_unknown");
+        return;
+    }
+    LOGI("ANALYZE|cpu_variant|event=load_dir|dir=%s", dir.c_str());
+    ggml_backend_load_all_from_path(dir.c_str());
+    nezumi_log_mapped_ggml_libs();
+    const size_t n = ggml_backend_reg_count();
+    for (size_t i = 0; i < n; ++i)
+    {
+        ggml_backend_reg_t reg = ggml_backend_reg_get(i);
+        const char *name = reg ? ggml_backend_reg_name(reg) : nullptr;
+        LOGI("ANALYZE|cpu_variant|reg=%s", name ? name : "?");
+    }
+}
+
+static void nezumi_ensure_backends()
+{
+    nezumi_prepare_opencl_icd_paths();
+    nezumi_load_dynamic_backends();
+    llama_backend_init();
 }
 
 static const char *nezumi_backend_reg_want(const char *gpu_backend)
@@ -188,6 +349,24 @@ struct NezumiLlamaCtx
     bool session_prefix_valid = false;
     // hybrid / recurrent: partial seq_rm が原理的に失敗しやすい (llama.cpp #22534 等)
     bool is_hybrid_memory = false;
+    // Off Grid / llama.rn 互換: hybrid/SWA 用 PARTIAL_ONLY state checkpoint
+    struct StateCkpt {
+        std::vector<llama_token> tokens;
+        std::vector<uint8_t> data;
+        size_t n_tokens() const { return tokens.size(); }
+        size_t size_bytes() const {
+            return data.size() + tokens.size() * sizeof(llama_token);
+        }
+    };
+    std::vector<StateCkpt> state_ckpts;
+    bool state_cache_enabled = false;
+    size_t state_cache_budget_bytes = 160ull * 1024 * 1024; // 160 MiB
+    static constexpr size_t STATE_CACHE_MAX_CKPTS = 8;
+    // llama.rn: メッセージ境界 / 間隔スナップショット
+    std::vector<llama_pos> boundary_ckpts;
+    bool prompt_checkpoint_pending = false;
+    int state_ckpt_min_gap = 64;
+    int state_ckpt_prefill_interval = 256;
     // nativeFormatChatSingle 成功直後 true。次の nativeComplete を append_suffix 扱いする。
     // 長さヒューリスティック誤爆を避け、多ターンの KV リサイクルを最大化する。
     bool expect_append_suffix = false;
@@ -227,6 +406,201 @@ struct NezumiLlamaCtx
     int cached_top_k = -1;
     float cached_repeat_penalty = -1.0f;
 };
+
+// ---- Hybrid / SWA state checkpoint (llama.rn PARTIAL_ONLY 互換) ----
+static void nezumi_state_ckpts_clear(NezumiLlamaCtx *nc)
+{
+    if (!nc) return;
+    nc->state_ckpts.clear();
+}
+
+static void nezumi_state_ckpts_evict(NezumiLlamaCtx *nc)
+{
+    if (!nc) return;
+    auto total = [&]() {
+        size_t n = 0;
+        for (const auto &c : nc->state_ckpts) n += c.size_bytes();
+        return n;
+    };
+    auto smallest_pos = [&]() {
+        size_t idx = 0;
+        for (size_t i = 1; i < nc->state_ckpts.size(); ++i)
+        {
+            if (nc->state_ckpts[i].n_tokens() < nc->state_ckpts[idx].n_tokens())
+                idx = i;
+        }
+        return idx;
+    };
+    // llama.rn: 最短位置（system 接頭辞）は残し、それ以外の古い方から捨てる。
+    while (nc->state_ckpts.size() > 1 &&
+           (nc->state_ckpts.size() > NezumiLlamaCtx::STATE_CACHE_MAX_CKPTS ||
+            (nc->state_cache_budget_bytes > 0 && total() > nc->state_cache_budget_bytes)))
+    {
+        const size_t keep = smallest_pos();
+        const size_t victim = (keep == 0 && nc->state_ckpts.size() > 1) ? 1 : 0;
+        nc->state_ckpts.erase(nc->state_ckpts.begin() + static_cast<std::ptrdiff_t>(victim));
+    }
+}
+
+static void nezumi_state_ckpt_capture(NezumiLlamaCtx *nc,
+                                      const std::vector<llama_token> &seq,
+                                      size_t n)
+{
+    if (!nc || !nc->ctx || !nc->state_cache_enabled)
+        return;
+    if (n == 0 || n > seq.size())
+        return;
+    // 同一境界の重複キャプチャを避ける
+    for (const auto &c : nc->state_ckpts)
+    {
+        if (c.n_tokens() == n &&
+            std::equal(c.tokens.begin(), c.tokens.end(), seq.begin()))
+            return;
+    }
+#ifndef LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY
+#define LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY 1
+#endif
+    const size_t size = llama_state_seq_get_size_ext(
+        nc->ctx, /*seq_id*/ 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+    if (size == 0)
+        return;
+    if (nc->state_cache_budget_bytes > 0 && size > nc->state_cache_budget_bytes / 2)
+    {
+        LOGW("ANALYZE|state_ckpt|capture_skip|too_large|bytes=%zu|budget=%zu",
+             size, nc->state_cache_budget_bytes);
+        return;
+    }
+    NezumiLlamaCtx::StateCkpt ckpt;
+    ckpt.tokens.assign(seq.begin(), seq.begin() + static_cast<std::ptrdiff_t>(n));
+    try {
+        ckpt.data.resize(size);
+    } catch (const std::bad_alloc &) {
+        LOGW("ANALYZE|state_ckpt|capture_alloc_fail|n=%zu|bytes=%zu", n, size);
+        return;
+    }
+    const size_t written = llama_state_seq_get_data_ext(
+        nc->ctx, ckpt.data.data(), size, /*seq_id*/ 0,
+        LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+    if (written == 0)
+    {
+        LOGW("ANALYZE|state_ckpt|capture_fail|n=%zu", n);
+        return;
+    }
+    ckpt.data.resize(written);
+    // 同長を置換
+    nc->state_ckpts.erase(
+        std::remove_if(nc->state_ckpts.begin(), nc->state_ckpts.end(),
+                       [&](const NezumiLlamaCtx::StateCkpt &c) {
+                           return c.n_tokens() == n;
+                       }),
+        nc->state_ckpts.end());
+    nc->state_ckpts.push_back(std::move(ckpt));
+    nezumi_state_ckpts_evict(nc);
+    LOGI("ANALYZE|state_ckpt|capture|n_tokens=%zu|bytes=%zu|count=%zu",
+         n, written, nc->state_ckpts.size());
+}
+
+static int nezumi_state_ckpt_find(const NezumiLlamaCtx *nc,
+                                  const std::vector<llama_token> &target,
+                                  size_t max_len)
+{
+    if (!nc) return -1;
+    int best = -1;
+    size_t best_len = 0;
+    for (size_t i = 0; i < nc->state_ckpts.size(); ++i)
+    {
+        const auto &c = nc->state_ckpts[i];
+        const size_t n = c.n_tokens();
+        if (n == 0 || n > max_len || n > target.size() || n <= best_len)
+            continue;
+        if (std::equal(c.tokens.begin(), c.tokens.end(), target.begin()))
+        {
+            best = static_cast<int>(i);
+            best_len = n;
+        }
+    }
+    return best;
+}
+
+static bool nezumi_state_ckpt_restore(NezumiLlamaCtx *nc, size_t index)
+{
+    if (!nc || !nc->ctx || index >= nc->state_ckpts.size())
+        return false;
+    const auto &c = nc->state_ckpts[index];
+    const size_t read = llama_state_seq_set_data_ext(
+        nc->ctx, c.data.data(), c.data.size(), /*dest_seq_id*/ 0,
+        LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+    if (read == 0)
+    {
+        LOGW("ANALYZE|state_ckpt|restore_fail|n=%zu", c.n_tokens());
+        return false;
+    }
+    return true;
+}
+
+// llama.rn computeMessageBoundaries: 制御トークン列の直後の本文先頭を復元点にする。
+static std::vector<llama_pos> nezumi_message_boundaries(
+    NezumiLlamaCtx *nc, const std::vector<llama_token> &tokens, llama_pos min_gap)
+{
+    std::vector<llama_pos> out;
+    if (!nc || !nc->model || !nc->ctx)
+        return out;
+    const llama_vocab *vocab = llama_model_get_vocab(nc->model);
+    llama_pos last_accepted = 0;
+    bool run_has_delim = false;
+    for (size_t i = 0; i < tokens.size(); ++i)
+    {
+        if (tokens[i] < 0)
+        {
+            run_has_delim = false;
+            continue;
+        }
+        const unsigned attr = static_cast<unsigned>(llama_vocab_get_attr(vocab, tokens[i]));
+        if ((attr & (static_cast<unsigned>(LLAMA_TOKEN_ATTR_CONTROL) |
+                     static_cast<unsigned>(LLAMA_TOKEN_ATTR_USER_DEFINED))) != 0)
+        {
+            run_has_delim = true;
+            continue;
+        }
+        if (!run_has_delim)
+            continue;
+        const std::string piece = common_token_to_piece(nc->ctx, tokens[i], /* special */ false);
+        if (!piece.empty() && piece.find_first_not_of(" \t\r\n") == std::string::npos)
+            continue;
+        const llama_pos pos = static_cast<llama_pos>(i);
+        if (pos - last_accepted >= min_gap)
+        {
+            out.push_back(pos);
+            last_accepted = pos;
+        }
+        run_has_delim = false;
+    }
+    return out;
+}
+
+/** llama.rn recoverStateCheckpoint: max_reuse（検証済み共通接頭辞）以内の最長スナップショット。 */
+static bool nezumi_recover_state_ckpt(NezumiLlamaCtx *nc,
+                                      const std::vector<llama_token> &target,
+                                      size_t max_reuse,
+                                      size_t total_tokens,
+                                      int &n_past_out)
+{
+    if (!nc || !nc->ctx)
+        return false;
+    const size_t search_max = total_tokens > 0 ? std::min(max_reuse, total_tokens - 1) : 0;
+    const int idx = nezumi_state_ckpt_find(nc, target, search_max);
+    if (idx < 0 || !nezumi_state_ckpt_restore(nc, static_cast<size_t>(idx)))
+        return false;
+    const llama_pos k = static_cast<llama_pos>(nc->state_ckpts[static_cast<size_t>(idx)].n_tokens());
+    llama_memory_seq_rm(llama_get_memory(nc->ctx), 0, k, -1);
+    n_past_out = static_cast<int>(k);
+    LOGI("ANALYZE|state_ckpt|restore|n_tokens=%d|of=%zu|count=%zu",
+         n_past_out, total_tokens, nc->state_ckpts.size());
+    return true;
+}
+
+
+
 
 // ─── 内部ヘルパー ─────────────────────────────────────────────────
 
@@ -592,7 +966,7 @@ static std::string generate_loop(JNIEnv *env, NezumiLlamaCtx *nc,
         if (!nc->perf_first_token_logged && nc->perf_t0 != std::chrono::steady_clock::time_point{})
         {
             nc->perf_first_token_logged = true;
-            LOGI("PERF|native|first_token_ms=%.1f|n_past=%d",
+            LOGI("ANALYZE|first_token|ms=%.1f|n_past=%d",
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - nc->perf_t0).count(),
                  nc->n_past);
         }
@@ -787,9 +1161,7 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaInit(
     jint vision_threads)
 {
     std::call_once(g_backend_init_once, []()
-                   {
-                       nezumi_prepare_opencl_icd_paths();
-                       llama_backend_init(); });
+                   { nezumi_ensure_backends(); });
 
     const char *model_path = env->GetStringUTFChars(j_model_path, nullptr);
     const char *gpu_backend_chars = j_gpu_backend ? env->GetStringUTFChars(j_gpu_backend, nullptr) : nullptr;
@@ -868,21 +1240,20 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaInit(
     cparams.n_ctx = static_cast<uint32_t>(n_ctx);
     cparams.n_batch = static_cast<uint32_t>(n_batch > 0 ? n_batch : 1024);
     cparams.n_ubatch = static_cast<uint32_t>(n_ubatch > 0 ? n_ubatch : cparams.n_batch);
-    // decode はメモリ帯域律速でスレッド過多は逆効果（big.LITTLE で 2–4 が定石）。
-    // prefill (n_threads_batch) は計算律速なので多めを許可。
+    // スレッド数は呼び出し側の設定を使う。0 以下のときだけ既定 4。
+    // 以前は decode を常に 4、prefill を常に 6 に切り詰めており、
+    // 設定や getOptimalThreadCount が llama.cpp に届かずプリフィルが遅かった。
     {
+        constexpr int32_t k_max_threads = 16;
         int32_t thr = static_cast<int32_t>(n_threads > 0 ? n_threads : 4);
-        if (thr > 4)
-        {
-            LOGW("llamaInit: n_threads %d -> 4 (decode is bandwidth-bound on mobile)", thr);
-            thr = 4;
-        }
+        if (thr > k_max_threads)
+            thr = k_max_threads;
         cparams.n_threads = thr;
         int32_t thr_b = static_cast<int32_t>(n_threads_batch > 0 ? n_threads_batch : thr);
         if (thr_b < thr)
             thr_b = thr;
-        if (thr_b > 6)
-            thr_b = 6;
+        if (thr_b > k_max_threads)
+            thr_b = k_max_threads;
         cparams.n_threads_batch = thr_b;
     }
     cparams.offload_kqv = offload_kqv == JNI_TRUE;
@@ -999,6 +1370,11 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaInit(
     nc->actual_gpu_backend = actual_gpu_backend;
     nc->gpu_backend_fallback_occurred = gpu_backend_fallback_occurred;
     nc->batch = common_batch(ctx); // 生成用バッチ (CLI の ctx.batch 相当)
+    // CPU 推論でも big.LITTLE の小コアに落ちないよう、設定スレッド数分の最速コアへ寄せる。
+    // GPU バックエンド選択は変更しない（ユーザー主体）。
+    nezumi_pin_process_to_fast_cores(std::max(static_cast<int>(cparams.n_threads),
+                                              static_cast<int>(cparams.n_threads_batch)));
+    llama_set_n_threads(ctx, cparams.n_threads, cparams.n_threads_batch);
     env->GetJavaVM(&nc->jvm);
 
     // マルチモーダル (mtmd): mmproj が指定された場合のみ初期化
@@ -1040,8 +1416,13 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaInit(
     // GGUF 埋め込みチャットテンプレートを初期化（失敗しても推論自体は続行可能）
     nc->chat_templates = common_chat_templates_init(model, /* chat_template_override */ "").release();
     nc->is_hybrid_memory = llama_model_is_hybrid(model) || llama_model_is_recurrent(model);
-    if (nc->is_hybrid_memory)
-        LOGI("llamaInit: hybrid/recurrent memory — prefer Path A / append_suffix; avoid Path B full clear");
+    // llama.rn probeStateCache: hybrid/recurrent に加え、SWA（swa_full でない）も checkpoint 対象。
+    const int n_swa = llama_model_n_swa(model);
+    nc->state_cache_enabled = nc->is_hybrid_memory || n_swa > 0;
+    nezumi_state_ckpts_clear(nc);
+    if (nc->state_cache_enabled)
+        LOGI("llamaInit: prompt state cache enabled (%s) n_swa=%d",
+             nc->is_hybrid_memory ? "recurrent/hybrid" : "SWA", n_swa);
     if (!nc->chat_templates)
     {
         LOGW("llamaInit: no usable chat template in GGUF");
@@ -1059,7 +1440,7 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaInit(
     // ようにする（以前は backend=OPENCL なのに n_gpu_layers=0 という矛盾ログだった）。
     if (gpu_backend_fallback_occurred)
     {
-        LOGI("llamaInit: OK n_ctx=%d n_batch=%d n_ubatch=%d n_gpu_layers=%d backend=%s requested=%s (FALLBACK) flash_attn=%d kv_unified=%d ctx_shift=%d mtmd=%s chat_tmpl=%s",
+        LOGI("ANALYZE|init|ok=1|fallback=1|n_ctx=%d|n_batch=%d|n_ubatch=%d|n_gpu_layers=%d|backend=%s|requested=%s|flash_attn=%d|kv_unified=%d|ctx_shift=%d|mtmd=%s|chat_tmpl=%s",
              n_ctx, nc->n_batch, nc->n_ubatch, gpu_layers,
              actual_gpu_backend.c_str(), requested_gpu_backend.c_str(),
              flash_attn_enabled, kv_unified, context_shift_enabled,
@@ -1068,7 +1449,7 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaInit(
     }
     else
     {
-        LOGI("llamaInit: OK n_ctx=%d n_batch=%d n_ubatch=%d n_gpu_layers=%d backend=%s flash_attn=%d kv_unified=%d ctx_shift=%d mtmd=%s chat_tmpl=%s",
+        LOGI("ANALYZE|init|ok=1|fallback=0|n_ctx=%d|n_batch=%d|n_ubatch=%d|n_gpu_layers=%d|backend=%s|flash_attn=%d|kv_unified=%d|ctx_shift=%d|mtmd=%s|chat_tmpl=%s",
              n_ctx, nc->n_batch, nc->n_ubatch, gpu_layers,
              actual_gpu_backend.c_str(),
              flash_attn_enabled, kv_unified, context_shift_enabled,
@@ -1215,7 +1596,10 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaClearKvCache(
     nc->perf_prev_prompt_tokens.clear();
     nc->cached_fmt_past_key.clear();
     nc->cached_fmt_past.clear();
-    LOGI("llamaClearKvCache: done (n_past reset to 0, session_tokens cleared)");
+    // session 切替では KV を捨てるが、hybrid checkpoint は会話プレフィックス再利用のため残す。
+    // 完全リセットが必要なら llamaFree。ここは checkpoint を維持する。
+    LOGI("llamaClearKvCache: done (n_past reset to 0, session_tokens cleared, state_ckpts=%zu)",
+         nc->state_ckpts.size());
 }
 
 // Kotlin が同一経路で suffix を組み立てたとき、次の nativeComplete を append_suffix にする。
@@ -1440,6 +1824,16 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeComplete(
     nc->interrupted.store(false, std::memory_order_release);
     nc->perf_t0 = std::chrono::steady_clock::now();
     nc->perf_first_token_logged = false;
+    // Off Grid / llama.rn: 推論直前に thread 数と affinity を再適用（OS が剥がすことがある）
+    {
+        const int nt = llama_n_threads(nc->ctx);
+        const int ntb = llama_n_threads_batch(nc->ctx);
+        if (nt > 0)
+        {
+            llama_set_n_threads(nc->ctx, nt, ntb > 0 ? ntb : nt);
+            nezumi_pin_process_to_fast_cores(nt);
+        }
+    }
 
     const char *prompt = env->GetStringUTFChars(j_prompt, nullptr);
     std::string prompt_str(prompt);
@@ -1492,200 +1886,252 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeComplete(
     }
 
     size_t common = 0;
-    if (nc->session_prefix_valid)
-    {
-        while (common < nc->session_tokens.size() && common < tokens.size() &&
-               nc->session_tokens[common] == tokens[common])
-            ++common;
-    }
-
     const char *cache_path = "full";
     int prefill_from = 0;
-    // formatChatSingle フラグは append_suffix 分岐で消費。Path A/B に入る場合はここで捨てる。
     const bool pending_suffix = nc->expect_append_suffix;
+    nc->expect_append_suffix = false;
+    nc->boundary_ckpts.clear();
+    nc->prompt_checkpoint_pending = false;
 
-    if (nc->session_prefix_valid &&
-        common == static_cast<size_t>(nc->n_past) && common <= tokens.size())
+    // Kotlin の差分 suffix（全文再送ではない）。llama.rn は全文を毎回渡すので、
+    // マーカーがあるときだけ末尾追記にする。
+    const bool suffix_mode = pending_suffix && nc->n_past > 0 &&
+                             nc->n_past + n_tokens <= nc->n_ctx;
+    if (suffix_mode)
     {
-        // Path A: 入力が session の接頭辞一致（フル prompt 再送時の差分）。hybrid OK
-        nc->expect_append_suffix = false;
-        cache_path = (common == tokens.size()) ? "exact" : "append";
-        prefill_from = static_cast<int>(common);
-    }
-    else if (nc->session_prefix_valid &&
-             common > 0 && common < static_cast<size_t>(nc->n_past))
-    {
-        // Path B: 途中まで一致。末尾削除を試す。
-        // hybrid/recurrent (Mamba/SSM 系) は recurrent state が累積型のため部分 seq_rm が
-        // 原理的に失敗する (llama.cpp #20498 / #21099 / #22534 / memory-recurrent.cpp)。
-        // 失敗が分かっているのに試すとログノイズと無駄なクリアになるので、hybrid では
-        // 最初からフルクリアへ倒す。多ターンは Kotlin formatChatSingle + append_suffix 必須。
-        nc->expect_append_suffix = false;
-        llama_memory_t mem = llama_get_memory(nc->ctx);
-        if (nc->is_hybrid_memory)
-        {
-            LOGW("nativeComplete: hybrid Path B skipped (common=%zu n_past=%d) — full prefill "
-                 "(prefer formatChatSingle/append_suffix; SSM cannot partial seq_rm)",
-                 common, perf_n_past_before);
-            llama_memory_clear(mem, true);
-            nc->n_past = 0;
-            nc->session_tokens.clear();
-            nc->session_prefix_valid = false;
-            cache_path = "full";
-            prefill_from = 0;
-            common = 0;
-        }
-        else
-        {
-            // pure transformer: 範囲指定 → 失敗時は p1=-1 も試す
-            const llama_pos p0 = static_cast<llama_pos>(common);
-            const llama_pos p1 = static_cast<llama_pos>(nc->n_past);
-            bool removed = llama_memory_seq_rm(mem, 0, p0, p1);
-            if (!removed)
-            {
-                LOGW("nativeComplete: seq_rm[%d,%d) failed, retry seq_rm[%d,-1)",
-                     (int)p0, (int)p1, (int)p0);
-                removed = llama_memory_seq_rm(mem, 0, p0, -1);
-            }
-            if (removed)
-            {
-                nc->n_past = static_cast<int>(common);
-                nc->session_tokens.resize(common);
-                cache_path = "rewind";
-                prefill_from = static_cast<int>(common);
-            }
-            else
-            {
-                LOGW("nativeComplete: seq_rm failed (common=%zu n_past=%d n_tokens=%d), full clear",
-                     common, perf_n_past_before, n_tokens);
-                llama_memory_clear(mem, true);
-                nc->n_past = 0;
-                nc->session_tokens.clear();
-                nc->session_prefix_valid = false;
-                cache_path = "full";
-                prefill_from = 0;
-                common = 0;
-            }
-        }
-    }
-    else if (common == 0 && nc->n_past > 0 && n_tokens > 0)
-    {
-        // append_suffix 判定:
-        // 1) formatChatSingle が直前に成功 → pending_suffix (最優先・長さ不問)
-        // 2) フォールバック: n_tokens < n_past（全文再送と区別）
-        // 全文を誤って append すると会話が二重になるため、フラグ無しでは厳しめに。
-        const bool flagged = pending_suffix;
-        const bool likely_suffix = flagged || (n_tokens < nc->n_past);
-        nc->expect_append_suffix = false; // 一回限り
-        if (likely_suffix && nc->n_past + n_tokens <= nc->n_ctx)
-        {
-            cache_path = "append_suffix";
-            prefill_from = 0;
-            LOGI("nativeComplete: append_suffix n_past=%d n_new=%d flagged=%d hybrid=%d",
-                 nc->n_past, n_tokens, flagged ? 1 : 0, nc->is_hybrid_memory ? 1 : 0);
-        }
-        else if (likely_suffix)
-        {
-            LOGW("nativeComplete: append_suffix would overflow (n_past=%d n_new=%d n_ctx=%d), full clear",
-                 nc->n_past, n_tokens, nc->n_ctx);
-            llama_memory_clear(llama_get_memory(nc->ctx), true);
-            nc->n_past = 0;
-            nc->session_tokens.clear();
-            nc->session_prefix_valid = false;
-            cache_path = "full";
-            prefill_from = 0;
-        }
-        else
-        {
-            // 全文再送とみなす (common=0 のフルプロンプト)
-            LOGI("nativeComplete: common=0 full prompt (n_tokens=%d n_past=%d), full clear",
-                 n_tokens, nc->n_past);
-            llama_memory_clear(llama_get_memory(nc->ctx), true);
-            nc->n_past = 0;
-            nc->session_tokens.clear();
-            nc->session_prefix_valid = false;
-            cache_path = "full";
-            prefill_from = 0;
-        }
-    }
-    else if (common == 0 && nc->n_past >  0)
-    {
-        nc->expect_append_suffix = false;
-        // n_tokens==0 など異常。全文再送とみなし full clear
-        llama_memory_clear(llama_get_memory(nc->ctx), true);
-        nc->n_past = 0;
-        nc->session_tokens.clear();
-        nc->session_prefix_valid = false;
-        cache_path = "full";
+        cache_path = "append_suffix";
         prefill_from = 0;
+        LOGI("nativeComplete: append_suffix n_past=%d n_new=%d hybrid=%d",
+             nc->n_past, n_tokens, nc->is_hybrid_memory ? 1 : 0);
     }
     else
     {
-        nc->expect_append_suffix = false;
+        // llama.rn loadPrompt: embd(=session_tokens) と新プロンプトの共通接頭辞。
+        if (nc->session_prefix_valid)
+        {
+            while (common < nc->session_tokens.size() && common < tokens.size() &&
+                   nc->session_tokens[common] == tokens[common])
+                ++common;
+        }
+        int n_past_rn = static_cast<int>(common);
+        if (n_past_rn == n_tokens && n_past_rn > 0)
+            --n_past_rn; // ロジットを出すため最低 1 トークンは評価する
+
+        llama_memory_t kv = llama_get_memory(nc->ctx);
+        bool cache_remove_success = llama_memory_seq_rm(kv, 0, n_past_rn, -1);
+
+        // llama.rn: SWA は seq_rm 成功でも窓を失っていたら失敗扱いにする。hybrid は seq_rm 自身が判定。
+        if (cache_remove_success && n_past_rn > 0 && nc->model && !nc->is_hybrid_memory)
+        {
+            const int32_t n_swa = llama_model_n_swa(nc->model);
+            if (n_swa > 0)
+            {
+                const llama_pos frontier = llama_memory_seq_pos_max(kv, 0) + 1;
+                const llama_pos pos_min = llama_memory_seq_pos_min(kv, 0);
+                const llama_pos pos_min_thold = std::max<llama_pos>(0, n_past_rn - n_swa);
+                if (frontier != n_past_rn || pos_min < 0 ||
+                    (pos_min > 0 && pos_min >= pos_min_thold))
+                {
+                    LOGW("ANALYZE|swa_lost|pos_min=%d|frontier=%d|n_past=%d",
+                         (int)pos_min, (int)frontier, n_past_rn);
+                    cache_remove_success = false;
+                }
+            }
+        }
+
+        if (!cache_remove_success)
+        {
+            int restored = 0;
+            if (nc->state_cache_enabled &&
+                nezumi_recover_state_ckpt(nc, tokens, common, static_cast<size_t>(n_tokens), restored))
+            {
+                n_past_rn = restored;
+                cache_path = "checkpoint";
+                LOGI("restored state checkpoint: reusing %d/%d prompt tokens", n_past_rn, n_tokens);
+            }
+            else
+            {
+                LOGW("no usable state checkpoint, full cache clear (hybrid=%d common=%zu)",
+                     nc->is_hybrid_memory ? 1 : 0, common);
+                llama_memory_clear(kv, false);
+                nezumi_state_ckpts_clear(nc);
+                n_past_rn = 0;
+                cache_path = "full";
+            }
+        }
+        else if (n_past_rn == 0)
+        {
+            cache_path = "full";
+        }
+        else if (static_cast<size_t>(n_past_rn) < common)
+        {
+            cache_path = "rewind";
+        }
+        else if (n_past_rn + 1 == n_tokens && common == static_cast<size_t>(n_tokens))
+        {
+            cache_path = "exact";
+        }
+        else
+        {
+            cache_path = "append";
+        }
+
+        nc->n_past = n_past_rn;
+        prefill_from = n_past_rn;
+        if (n_past_rn > 0)
+        {
+            nc->session_tokens.assign(tokens.begin(),
+                                      tokens.begin() + static_cast<std::ptrdiff_t>(n_past_rn));
+            nc->session_prefix_valid = true;
+        }
+        else
+        {
+            nc->session_tokens.clear();
+            nc->session_prefix_valid = false;
+        }
+
+        // llama.rn: 復元済みフロンティアを先にスナップショット（再デコードなし）。
+        if (nc->state_cache_enabled && n_past_rn > 0)
+            nezumi_state_ckpt_capture(nc, tokens, static_cast<size_t>(n_past_rn));
+
+        const bool cold_ingest = n_past_rn == 0;
+        if (nc->state_cache_enabled)
+        {
+            if (cold_ingest)
+            {
+                nc->boundary_ckpts = nezumi_message_boundaries(
+                    nc, tokens, nc->state_ckpt_min_gap);
+                const auto all = nezumi_message_boundaries(nc, tokens, /*min_gap*/ 1);
+                if (!all.empty() &&
+                    (nc->boundary_ckpts.empty() || nc->boundary_ckpts.back() != all.back()))
+                    nc->boundary_ckpts.push_back(all.back());
+            }
+            else if (!cache_remove_success &&
+                     static_cast<int>(common) > n_past_rn &&
+                     static_cast<int>(common) < n_tokens)
+            {
+                // seq_rm 失敗後: 再処理中に共通接頭辞の先端をキャプチャし、次ターンで進める。
+                nc->boundary_ckpts.push_back(static_cast<llama_pos>(common));
+            }
+        }
+        if (nc->boundary_ckpts.size() > NezumiLlamaCtx::STATE_CACHE_MAX_CKPTS)
+        {
+            const size_t keep_tail = NezumiLlamaCtx::STATE_CACHE_MAX_CKPTS - 1;
+            std::vector<llama_pos> filtered;
+            filtered.push_back(nc->boundary_ckpts.front());
+            filtered.insert(filtered.end(),
+                            nc->boundary_ckpts.end() - static_cast<std::ptrdiff_t>(keep_tail),
+                            nc->boundary_ckpts.end());
+            nc->boundary_ckpts = std::move(filtered);
+        }
+        nc->prompt_checkpoint_pending =
+            nc->state_cache_enabled && (cold_ingest || !nc->boundary_ckpts.empty());
+        LOGI("ANALYZE|load_prompt|path=%s|n_common=%zu|n_past=%d|n_tokens=%d|boundaries=%zu|cold=%d",
+             cache_path, common, nc->n_past, n_tokens, nc->boundary_ckpts.size(), cold_ingest ? 1 : 0);
     }
 
     // プロンプトがコンテキストに収まらない場合は先にシフト/クリア
-    const int n_new = n_tokens - prefill_from;
+    const int n_new = suffix_mode ? n_tokens : (n_tokens - prefill_from);
     if (nc->n_past + n_new > nc->n_ctx)
     {
         if (nc->context_shift_enabled)
         {
             context_shift(nc);
-            // shift で session 破棄済み → フル prefill
             prefill_from = 0;
             cache_path = "full";
             common = 0;
             nc->n_past = 0;
+            nc->prompt_checkpoint_pending = nc->state_cache_enabled;
         }
-        if (nc->n_past + (n_tokens - prefill_from) > nc->n_ctx)
+        if (nc->n_past + (suffix_mode ? n_tokens : (n_tokens - prefill_from)) > nc->n_ctx)
         {
             LOGW("nativeComplete: prompt does not fit, clearing KV cache (n_past=%d tokens=%d n_ctx=%d)",
                  nc->n_past, n_tokens, nc->n_ctx);
             llama_memory_clear(llama_get_memory(nc->ctx), true);
             nc->n_past = 0;
             nc->session_tokens.clear();
+            nc->session_prefix_valid = false;
             prefill_from = 0;
             cache_path = "full";
             common = 0;
+            nezumi_state_ckpts_clear(nc);
         }
     }
 
-    // n_batch ずつ分割してデコード（差分のみ）
-    // append_suffix: prefill_from=0 でも n_past は維持し、入力トークンを末尾に積む
     const int n_past_at_prefill_start = nc->n_past;
-    const int n_prefill_tokens = n_tokens - prefill_from;
-    // UI / 計測向けに最終 path を記録 (shift 後の full も含む)
     nc->last_cache_path = cache_path;
     nc->last_kv_reused_tokens =
         (std::string(cache_path) == "append_suffix")
             ? n_past_at_prefill_start
             : prefill_from;
     bool prefill_interrupted = false;
-    int batch_idx = 0;
-    for (int i = prefill_from; i < n_tokens; i += nc->n_batch, ++batch_idx)
+
+    // llama.rn nextToken: cold ingest は境界 / 256 tok 間隔でデコードを割ってキャプチャする。
+    const int prefill_interval =
+        (nc->prompt_checkpoint_pending && nc->boundary_ckpts.empty())
+            ? nc->state_ckpt_prefill_interval
+            : 0;
+    int cursor = suffix_mode ? 0 : prefill_from;
+    while (cursor < n_tokens)
     {
         if (nc->interrupted.load(std::memory_order_acquire))
         {
             prefill_interrupted = true;
             break;
         }
-        const int chunk = std::min(nc->n_batch, n_tokens - i);
-        nc->batch.clear();
-        for (int j = 0; j < chunk; ++j)
+        int decode_to = n_tokens;
+        if (!suffix_mode && nc->prompt_checkpoint_pending)
         {
-            const bool want_logits = (i + j + 1 == n_tokens);
-            nc->batch.add(tokens[i + j], nc->n_past + j, 0, want_logits);
+            for (llama_pos b : nc->boundary_ckpts)
+            {
+                if (b > nc->n_past)
+                {
+                    decode_to = std::min(decode_to, static_cast<int>(b));
+                    break;
+                }
+            }
+        }
+        if (!suffix_mode && prefill_interval > 0)
+        {
+            const int next_ckpt = (nc->n_past / prefill_interval + 1) * prefill_interval;
+            if (next_ckpt < n_tokens)
+                decode_to = std::min(decode_to, next_ckpt);
+        }
+        int n_eval = decode_to - (suffix_mode ? cursor : nc->n_past);
+        if (n_eval <= 0)
+            n_eval = std::min(nc->n_batch, n_tokens - cursor);
+        if (n_eval > nc->n_batch)
+            n_eval = nc->n_batch;
+        if (cursor + n_eval > n_tokens)
+            n_eval = n_tokens - cursor;
+
+        nc->batch.clear();
+        for (int j = 0; j < n_eval; ++j)
+        {
+            const bool want_logits = (cursor + j + 1 == n_tokens);
+            const int pos = suffix_mode ? (n_past_at_prefill_start + (cursor - 0) + j)
+                                         : (nc->n_past + j);
+            nc->batch.add(tokens[static_cast<size_t>(cursor + j)], pos, 0, want_logits);
         }
         if (llama_process(nc->ctx, LLAMA_PROCESS_TYPE_DECODE, nc->batch.get()) != 0)
         {
-            LOGE("nativeComplete: prompt decode failed at offset %d", i);
+            LOGE("nativeComplete: prompt decode failed at offset %d", cursor);
             return utf8_to_jstring(env, "");
         }
-        nc->n_past += chunk;
-        // 長文 prefill のみ UI スレッドに CPU を譲る。
-        // usleep は TTFT を悪化させるため使わない（on-device prefill スループット優先）。
-        if (n_prefill_tokens > nc->n_batch)
-            std::this_thread::yield();
+        nc->n_past += n_eval;
+        cursor += n_eval;
+
+        if (!suffix_mode && nc->prompt_checkpoint_pending)
+        {
+            const bool on_boundary = std::binary_search(
+                nc->boundary_ckpts.begin(), nc->boundary_ckpts.end(),
+                static_cast<llama_pos>(nc->n_past));
+            const bool on_interval = prefill_interval > 0 &&
+                                     nc->n_past < n_tokens &&
+                                     nc->n_past % prefill_interval == 0;
+            if ((on_boundary || on_interval) && nc->n_past > 0 && nc->n_past <= n_tokens)
+                nezumi_state_ckpt_capture(nc, tokens, static_cast<size_t>(nc->n_past));
+        }
     }
     if (prefill_interrupted)
     {
@@ -1695,24 +2141,18 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeComplete(
         return utf8_to_jstring(env, "");
     }
     nc->post_prefill_n_past = nc->n_past;
-    // session_tokens 更新
-    if (std::string(cache_path) == "append_suffix")
+    if (suffix_mode)
     {
-        // 差分追記: 既存 prefix が信頼できるときだけ末尾に足す。
-        // media 後など valid=false のときは触らず、次の full で再構築させる。
         if (nc->session_prefix_valid)
         {
             nc->session_tokens.resize(static_cast<size_t>(n_past_at_prefill_start));
-            const int added = nc->n_past - n_past_at_prefill_start;
-            for (int i = 0; i < added && (prefill_from + i) < n_tokens; ++i)
-                nc->session_tokens.push_back(tokens[static_cast<size_t>(prefill_from + i)]);
-            // 生成ループがさらに push するので、ここでの size は prefill 後位置と一致
+            for (int i = 0; i < n_tokens; ++i)
+                nc->session_tokens.push_back(tokens[static_cast<size_t>(i)]);
         }
     }
     else if (nc->n_past <= n_tokens)
     {
-        // full / append / rewind / exact: session は今回の prompt 先頭から
-        nc->session_tokens.assign(tokens.begin(), tokens.begin() + static_cast<size_t>(nc->n_past));
+        nc->session_tokens.assign(tokens.begin(), tokens.begin() + static_cast<std::ptrdiff_t>(nc->n_past));
         nc->session_prefix_valid = true;
     }
     else
@@ -1720,15 +2160,29 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeComplete(
         nc->session_tokens.clear();
         nc->session_prefix_valid = false;
     }
+    if (nc->prompt_checkpoint_pending && nc->n_past >= n_tokens)
+        nc->prompt_checkpoint_pending = false;
 
     const auto perf_prefill_done = std::chrono::steady_clock::now();
-    LOGI("PERF|native|path=%s|n_tokens=%d|n_common=%zu|n_new=%d|n_past_before=%d|n_past_after_prefill=%d|n_ctx=%d|tokenize_ms=%.1f|prefill_ms=%.1f",
-         cache_path, n_tokens, common, n_tokens - prefill_from, perf_n_past_before, nc->n_past, nc->n_ctx,
+    LOGI("ANALYZE|prefill|path=%s|n_tokens=%d|n_common=%zu|n_new=%d|n_past_before=%d|n_past_after_prefill=%d|n_ctx=%d|n_threads=%d|n_threads_batch=%d|tokenize_ms=%.1f|prefill_ms=%.1f",
+         cache_path, n_tokens, common, n_tokens - (suffix_mode ? 0 : prefill_from), perf_n_past_before, nc->n_past, nc->n_ctx,
+         llama_n_threads(nc->ctx), llama_n_threads_batch(nc->ctx),
          std::chrono::duration<double, std::milli>(perf_tok_done - nc->perf_t0).count(),
          std::chrono::duration<double, std::milli>(perf_prefill_done - perf_tok_done).count());
 
     std::string result = generate_loop(env, nc, n_predict, temperature, top_p, top_k,
                                        /* repeat_penalty */ repeat_penalty, stop_words);
+    {
+        const auto t_end = std::chrono::steady_clock::now();
+        const double gen_ms = std::chrono::duration<double, std::milli>(t_end - perf_prefill_done).count();
+        const double total_ms = std::chrono::duration<double, std::milli>(t_end - nc->perf_t0).count();
+        // result は stop 語除去後。厳密な生成トークン数ではないが体感比較用。
+        LOGI("ANALYZE|complete|path=%s|prompt_tokens=%d|out_chars=%zu|prefill_ms=%.1f|gen_ms=%.1f|total_ms=%.1f|n_threads=%d|interrupted=%d",
+             cache_path, n_tokens, result.size(),
+             std::chrono::duration<double, std::milli>(perf_prefill_done - perf_tok_done).count(),
+             gen_ms, total_ms, llama_n_threads(nc->ctx),
+             nc->interrupted.load(std::memory_order_acquire) ? 1 : 0);
+    }
     return utf8_to_jstring(env, result);
 }
 
@@ -2556,9 +3010,7 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeProbeGpuBackendAvailable(
     jstring j_gpu_backend)
 {
     std::call_once(g_backend_init_once, []()
-                   {
-                       nezumi_prepare_opencl_icd_paths();
-                       llama_backend_init(); });
+                   { nezumi_ensure_backends(); });
 
     if (j_gpu_backend == nullptr)
         return JNI_FALSE;
@@ -2719,9 +3171,8 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeTtsSynthesize(
         }
     } res;
 
-    static std::once_flag tts_backend_once;
-    std::call_once(tts_backend_once, []()
-                   { llama_backend_init(); });
+    std::call_once(g_backend_init_once, []()
+                   { nezumi_ensure_backends(); });
     // バックボーン読み込み時の llama.cpp 内部エラーも logcat に転送する。
     // これを設定しないと JNI 側では「failed to load backbone」しか分からず、
     // 未対応アーキテクチャ・テンソル不一致・メモリ不足を切り分けられない。

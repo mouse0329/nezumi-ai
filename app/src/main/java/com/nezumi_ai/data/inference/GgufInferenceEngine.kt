@@ -139,11 +139,8 @@ class GgufInferenceEngine(
          * デバイスのCPUコア数に基づいて最適なスレッド数を計算
          */
         private fun getOptimalThreadCount(): Int {
-            val cores = Runtime.getRuntime().availableProcessors()
-            // 物理コア数の推定（ハイパースレッディング考慮）
-            // Android の big.LITTLE 構成では availableProcessors が実行可能な
-            // CPU 数を返すため、固定値 4 より端末に合わせた方が prompt/decode が速い。
-            return (cores - 1).coerceAtLeast(2).coerceAtMost(8)
+            // llama.rn / Off Grid: 性能クラスタ本数。全論理コアを使うと efficiency にこぼれて遅くなる。
+            return CpuCompatibility.performanceCoreCount().coerceAtLeast(InferenceConfig.MIN_THREADS)
         }
 
         internal fun resolveNativeGenerationSettings(
@@ -191,26 +188,6 @@ class GgufInferenceEngine(
             "GPU" -> 999  // 全層 GPU オフロード
             "AUTO" -> -1  // 自動判定（llama.cppが最適値を選択）
             else -> 0
-        }
-
-        /**
-         * メモリ使用量に基づいてGPU層数を動的に調整
-         */
-        private fun getAdaptiveGpuLayers(backendType: String): Int {
-            if (backendType.uppercase() != "GPU") return 0
-
-            val runtime = Runtime.getRuntime()
-            val maxMemory = runtime.maxMemory()
-            val usedMemory = runtime.totalMemory() - runtime.freeMemory()
-            val availableMemory = maxMemory - usedMemory
-
-            // 利用可能メモリに応じてGPU層数を調整
-            return when {
-                availableMemory > 6L * 1024 * 1024 * 1024 -> 999  // 6GB以上: 全層
-                availableMemory > 4L * 1024 * 1024 * 1024 -> 35   // 4-6GB: 大部分
-                availableMemory > 2L * 1024 * 1024 * 1024 -> 20   // 2-4GB: 半分
-                else -> 0  // 2GB未満: CPU
-            }
         }
     }
 
@@ -314,9 +291,9 @@ class GgufInferenceEngine(
                 // スレッド数や GPU レイヤ数を変えても llama.cpp に届かないバグがあった。
                 //
                 // - スレッド数: 0 以下（未設定扱い）の場合のみ自動検出値にフォールバック
-                // - GPU レイヤ数: backendType が "CPU" のときは 0 で強制、
-                //   "GPU" のときは config.llamaCppGpuLayers を尊重し、0 の場合のみ従来の
-                //   getAdaptiveGpuLayers() で自動判定する。
+                // - GPU レイヤ数: バックエンドが使えないときだけ 0。使えるときは設定値のまま。
+                //   以前の getAdaptiveGpuLayers は :gguf の Runtime.maxMemory() を見て
+                //   設定より少ない層（しばしば 0）に落としていた。
                 val optimalThreads = if (normalized.llamaCppThreads > 0) {
                     // スレッド数は端末の論理コア数を上限とする。
                     normalized.llamaCppThreads.coerceIn(
@@ -333,19 +310,22 @@ class GgufInferenceEngine(
                 // (nativeProbeGpuBackendAvailable) で事前に判定する。
                 val gpuLayers = when {
                     !LlamaCppGpuBackend.isGpu(gpuBackend) -> 0
-                    !LlamaBridge.isLibraryLoaded() -> 0
+                    !LlamaBridge.ensureLoaded() -> 0
                     gpuBackend == LlamaCppGpuBackend.OPENCL &&
                         !runCatching { LlamaBridge.nativeProbeGpuBackendAvailable(LlamaCppGpuBackend.OPENCL) }.getOrDefault(false) -> 0
                     gpuBackend == LlamaCppGpuBackend.VULKAN &&
                         !runCatching { LlamaBridge.nativeProbeGpuBackendAvailable(LlamaCppGpuBackend.VULKAN) }.getOrDefault(false) -> 0
-                    normalized.llamaCppGpuLayers > 0 -> normalized.llamaCppGpuLayers.coerceIn(0, 128)
-                    else -> 0
+                    else -> normalized.llamaCppGpuLayers.coerceIn(0, 128)
                 }
                 val nativeSettings = resolveNativeGenerationSettings(modelPath, normalized, appContext)
                 val llamaPrefs = appContext
-                // prefill 用バッチスレッド: 未設定時は decode スレッドより少し多め（上限 6）
+                // prefill 用スレッド。未設定 (0) のときは decode と同じ。上限 6 には切らない。
                 val threadsBatch = PreferencesHelper.getLlamaCppThreadsBatch(llamaPrefs).let {
-                    if (it > 0) it else (optimalThreads + 2).coerceAtMost(6).coerceAtLeast(optimalThreads)
+                    if (it > 0) {
+                        it.coerceIn(InferenceConfig.MIN_THREADS, InferenceConfig.getMaxThreadCount())
+                    } else {
+                        optimalThreads
+                    }
                 }
                 val seed = PreferencesHelper.getLlamaCppSeed(llamaPrefs)
                 val repeatLastN = PreferencesHelper.getLlamaCppRepeatLastN(llamaPrefs)
@@ -365,7 +345,7 @@ class GgufInferenceEngine(
                     return@withLock Result.failure(IllegalStateException("Invalid GGUF batch size configuration"))
                 }
 
-                if (!LlamaBridge.isLibraryLoaded()) {
+                if (!LlamaBridge.ensureLoaded()) {
                     return@withLock Result.failure(
                         IllegalStateException("LlamaBridge library not loaded: libllama_bridge.so unavailable")
                     )
@@ -376,16 +356,15 @@ class GgufInferenceEngine(
                 }
                 Log.i(
                     TAG,
-                    "Loading GGUF model: $modelPath backend=${normalized.backendType} " +
-                        "llamaGpuBackend=$gpuBackend " +
-                        "threads=$optimalThreads gpuLayers=$gpuLayers " +
-                        "nBatch=${nativeSettings.batchSize} nUbatch=${nativeSettings.ubatchSize} " +
-                        "ropeFreqBase=${normalized.llamaCppRopeFreqBase} " +
-                        "ropeFreqScale=${normalized.llamaCppRopeFreqScale} " +
-                        "flashAttention=${nativeSettings.flashAttentionEnabled} " +
-                        "ctxShift=${nativeSettings.contextShiftEnabled} " +
-                        "kvUnified=${normalized.llamaCppKvUnified} " +
-                        "mtpEnabled=${normalized.mtpEnabled} mtpDraft=${normalized.mtpDraftTokens}"
+                    "ANALYZE|load|model=$modelPath|backend=${normalized.backendType}|" +
+                        "gpuBackend=$gpuBackend|threads=$optimalThreads|" +
+                        "threadsSetting=${normalized.llamaCppThreads}|gpuLayers=$gpuLayers|" +
+                        "layersSetting=${normalized.llamaCppGpuLayers}|" +
+                        "nBatch=${nativeSettings.batchSize}|nUbatch=${nativeSettings.ubatchSize}|" +
+                        "flashAttn=${nativeSettings.flashAttentionEnabled}|" +
+                        "ctxShift=${nativeSettings.contextShiftEnabled}|" +
+                        "kvUnified=${normalized.llamaCppKvUnified}|" +
+                        "perfCores=${runCatching { CpuCompatibility.performanceCoreCount() }.getOrDefault(-1)}"
                 )
                 if (gpuLayers == 0) {
                     Log.w(TAG, "GGUF direct llama.cpp is running without GPU offload; backend=${normalized.backendType}")
@@ -491,7 +470,7 @@ class GgufInferenceEngine(
                             "was NOT available; running on CPU instead. UI must inform the user."
                     )
                 } else {
-                    Log.i(TAG, "GGUF model loaded: $modelPath using direct llama.cpp backend (${ctx.actualGpuBackend})")
+                    Log.i(TAG, "ANALYZE|load|ok=1|model=$modelPath|actualBackend=${ctx.actualGpuBackend}|fallback=${ctx.gpuBackendFallbackOccurred}")
                 }
                 maybeAutoEnableCapabilitiesFromChatTemplate(modelPath)
                 Result.success(Unit)
@@ -1479,7 +1458,11 @@ class GgufInferenceEngine(
         audioClips: List<ByteArray>
     ): String = withContext(Dispatchers.IO) {
         if (isFirstRound) {
-            PerformanceMonitor.startInference(sessionId, config.backendType, 0)
+            PerformanceMonitor.startInference(
+                sessionId,
+                ctx.actualGpuBackend.ifBlank { config.backendType },
+                0
+            )
         }
 
         val stopSequences = effectiveStopSequences(config)

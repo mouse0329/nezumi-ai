@@ -142,6 +142,12 @@ interface IRemoteInferenceEngine {
     String[] getCompiledGpuBackends();
 
     /**
+     * GGUF プロセス用: モデルをロードせずメモリ見積もり JSON を返す。
+     * メインで llama_bridge を載せないための入口。
+     */
+    String estimateMemoryUsage(String modelPath, int nCtx, int nGpuLayers, int nBatch, String kvCacheType);
+
+    /**
      * GGUF プロセス用: Qwen3-TTS のデバッグ合成 (設定画面のデバッグ機能)。
      * llama_bridge をメインプロセスにロードしないため、TTS も :gguf 側で実行する。
      * 結果は {"ok":true,...} / {"ok":false,...} 形式の JSON 文字列で callback に返す。

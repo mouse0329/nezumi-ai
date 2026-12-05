@@ -312,6 +312,13 @@ class LiteRtEngineService : Service() {
 
         override fun probeGpuBackend(backend: String?): Boolean = false
         override fun getCompiledGpuBackends(): Array<String> = emptyArray()
+        override fun estimateMemoryUsage(
+            modelPath: String?,
+            nCtx: Int,
+            nGpuLayers: Int,
+            nBatch: Int,
+            kvCacheType: String?
+        ): String = """{"ok":false,"error":"estimateMemoryUsage is GGUF-only"}"""
         override fun ttsSynthesize(
             modelPath: String?,
             tokenizerPath: String?,

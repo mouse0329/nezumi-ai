@@ -11,6 +11,38 @@ object CpuCompatibility {
         val logMessage: String
     )
 
+
+    /**
+     * llama.rn / Off Grid AI と同じ考え方で「性能クラスタ」のコア数を数える。
+     * cpuinfo_max_freq が最速の 85% 以上のコアを性能コアとみなす。
+     * 読めないときは llama.rn 既定に合わせて min(4, 論理コア数)。
+     */
+    fun performanceCoreCount(): Int {
+        val logical = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val freqs = (0 until logical).mapNotNull { i ->
+            runCatching {
+                File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq")
+                    .readText()
+                    .trim()
+                    .toInt()
+            }.getOrNull()
+        }
+        if (freqs.isEmpty()) {
+            return if (logical <= 4) logical.coerceAtLeast(1) else 4
+        }
+        val maxF = freqs.maxOrNull() ?: return 4.coerceAtMost(logical)
+        val minF = freqs.minOrNull() ?: maxF
+        // Pixel 8a 等: 1xX3@2.9 + 4xA715@2.37 + 3xA510@1.7。
+        // 85%閾値だと mid が落ちて perfCores=1 になる。最低周波数クラスタだけを
+        // efficiency とみなし、それ以外を性能コアにする（Off Grid / llama.rn 寄せ）。
+        val perf = if (maxF == minF) {
+            freqs.size
+        } else {
+            freqs.count { it > minF }
+        }.coerceAtLeast(1)
+        return perf.coerceIn(1, logical).coerceAtMost(8)
+    }
+
     fun armV82aWarningOrNull(): Warning? {
         val abis = Build.SUPPORTED_ABIS.orEmpty().map { it.lowercase() }
         val isArm64 = abis.any { it == "arm64-v8a" }

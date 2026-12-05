@@ -39,7 +39,10 @@ class GgufInferenceService : Service() {
      * lazy にして、bind されただけではネイティブライブラリをロードしない。
      */
     private val ggufEngine: GgufInferenceEngine by lazy {
-        Log.i(TAG, "creating GgufInferenceEngine in :gguf process (pid=${Process.myPid()})")
+        Log.i(TAG, "ANALYZE|iso|event=engine_create|pid=${Process.myPid()}|llama_loaded=${LlamaBridge.isLibraryLoaded()}")
+        if (!LlamaBridge.ensureLoaded()) {
+            Log.e(TAG, "llama_bridge failed to load in :gguf process")
+        }
         GgufInferenceEngine(applicationContext)
     }
 
@@ -57,7 +60,7 @@ class GgufInferenceService : Service() {
                         callback.onError("modelName is null")
                         return@launch
                     }
-                    Log.i(TAG, "loadModel start: $modelName")
+                    Log.i(TAG, "ANALYZE|iso|event=loadModel_start|pid=${Process.myPid()}|model=$modelName")
                     val result = ggufEngine.loadModel(
                         modelName,
                         InferenceConfigBundle.fromBundle(config)
@@ -374,14 +377,45 @@ class GgufInferenceService : Service() {
 
         override fun probeGpuBackend(backend: String?): Boolean {
             if (backend == null) return false
-            if (!LlamaBridge.isLibraryLoaded()) return false
+            if (!LlamaBridge.ensureLoaded()) return false
             return runCatching { LlamaBridge.nativeProbeGpuBackendAvailable(backend) }
                 .getOrDefault(false)
         }
 
-        override fun getCompiledGpuBackends(): Array<String> =
-            runCatching { LlamaBridge.compiledGpuBackends().toTypedArray() }
+        override fun getCompiledGpuBackends(): Array<String> {
+            if (!LlamaBridge.ensureLoaded()) return emptyArray()
+            return runCatching { LlamaBridge.compiledGpuBackends().toTypedArray() }
                 .getOrDefault(emptyArray())
+        }
+
+        override fun estimateMemoryUsage(
+            modelPath: String?,
+            nCtx: Int,
+            nGpuLayers: Int,
+            nBatch: Int,
+            kvCacheType: String?
+        ): String {
+            if (modelPath.isNullOrBlank()) {
+                return """{"ok":false,"error":"modelPath is null"}"""
+            }
+            if (!LlamaBridge.ensureLoaded()) {
+                return """{"ok":false,"error":"llama_bridge not loaded"}"""
+            }
+            return runCatching {
+                LlamaBridge.nativeEstimateMemoryUsage(
+                    modelPath,
+                    nCtx,
+                    nGpuLayers,
+                    nBatch,
+                    kvCacheType ?: "f16"
+                )
+            }.getOrElse { t ->
+                val msg = (t.message ?: "estimate failed")
+                    .replace("\\", "\\\\")
+                    .replace("\"", "\\\"")
+                """{"ok":false,"error":"$msg"}"""
+            }
+        }
 
         override fun ttsSynthesize(
             modelPath: String?,
@@ -402,7 +436,7 @@ class GgufInferenceService : Service() {
                         callback.onError("ttsSynthesize: required argument is null")
                         return@launch
                     }
-                    if (!LlamaBridge.isLibraryLoaded()) {
+                    if (!LlamaBridge.ensureLoaded()) {
                         callback.onError("llama_bridge not loaded in :gguf process")
                         return@launch
                     }
@@ -421,7 +455,7 @@ class GgufInferenceService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder {
-        Log.i(TAG, "onBind: :gguf process (pid=${Process.myPid()})")
+        Log.i(TAG, "ANALYZE|iso|event=onBind|pid=${Process.myPid()}|llama_loaded=${LlamaBridge.isLibraryLoaded()}")
         return binder
     }
 

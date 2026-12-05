@@ -154,15 +154,19 @@ class RemoteEngineConnection(
                 }
                 engine = e
                 lastKnownPid = runCatching { e.remotePid }.getOrDefault(-1)
-                Log.i(tag, "service connected: pid=$lastKnownPid")
+                Log.i(tag, "ANALYZE|iso|event=service_connected|pid=$lastKnownPid")
                 resetLoopDetection()
                 deferred.complete(e)
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                Log.w(tag, "service disconnected (process died or unbound)")
-                val likelyOutOfMemory = wasProcessKilledForLowMemory(lastKnownPid)
-                if (lastKnownPid > 0) lastDeadPid = lastKnownPid
+                val deadPid = lastKnownPid
+                val likelyOutOfMemory = wasProcessKilledForLowMemory(deadPid)
+                Log.w(
+                    tag,
+                    "ANALYZE|iso|event=service_disconnected|lastPid=$deadPid|likelyOom=$likelyOutOfMemory"
+                )
+                if (deadPid > 0) lastDeadPid = deadPid
                 engine = null
                 lastKnownPid = -1
                 recordConnectionFailureAndCheckLoop()
@@ -175,7 +179,7 @@ class RemoteEngineConnection(
             }
 
             override fun onBindingDied(name: ComponentName?) {
-                Log.w(tag, "binding died; will rebind on next request")
+                Log.w(tag, "ANALYZE|iso|event=binding_died|lastPid=$lastKnownPid")
                 val likelyOutOfMemory = wasProcessKilledForLowMemory(lastKnownPid)
                 if (lastKnownPid > 0) lastDeadPid = lastKnownPid
                 engine = null
@@ -648,6 +652,18 @@ class RemoteEngineConnection(
         runCatching { requireService().compiledGpuBackends?.toSet() }.getOrNull() ?: emptySet()
     }
 
+    fun estimateMemoryUsageSync(
+        modelPath: String,
+        nCtx: Int,
+        nGpuLayers: Int,
+        nBatch: Int,
+        kvCacheType: String
+    ): String? = runBlocking(Dispatchers.IO) {
+        runCatching {
+            requireService().estimateMemoryUsage(modelPath, nCtx, nGpuLayers, nBatch, kvCacheType)
+        }.getOrNull()
+    }
+
     /**
      * :gguf プロセスで TTS デバッグ合成を実行する。設定画面のデバッグ機能から利用。
      */
@@ -705,6 +721,7 @@ class RemoteEngineConnection(
         } catch (t: Throwable) {
             when (t) {
                 is DeadObjectException -> {
+                Log.e(tag, "ANALYZE|iso|event=dead_object|op=$opName|lastPid=$lastKnownPid")
                     Log.w(tag, "$opName: remote process died")
                     invalidateConnection()
                     throw t
@@ -717,6 +734,7 @@ class RemoteEngineConnection(
     private fun handleRemoteException(t: Throwable, op: String): Result<Unit> {
         return when (t) {
             is DeadObjectException -> {
+                Log.e(tag, "ANALYZE|iso|event=dead_object|op=$op|lastPid=$lastKnownPid")
                 Log.w(tag, "$op: remote process died")
                 invalidateConnection()
                 Result.failure(t)

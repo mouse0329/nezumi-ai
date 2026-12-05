@@ -31,9 +31,8 @@ data class SettingsEntity(
     val userName: String = "",
     val lastModified: Long = currentTimeMillis(),
     // llama.cpp settings
-    val llamaCppThreads: Int = (availableProcessorCount() * 0.7f)
-        .roundToInt()
-        .coerceAtLeast(1),
+    // 0 = 自動（性能クラスタ数）。全論理コアの 70% は efficiency にこぼれて遅くなる。
+    val llamaCppThreads: Int = 0,
     val llamaCppGpuLayers: Int = 99, 
     val llamaCppGpuBackend: String = "CPU",
     val llamaCppBatchSize: Int = 512, 
@@ -54,7 +53,7 @@ data class SettingsEntity(
     // Performance optimization settings
     val mtpEnabled: Boolean = false, // Multi-Token Prediction (投機的デコーディング)
     val mtpDraftTokens: Int = 5, // MTP draft token count (1-16)
-    val flashAttentionEnabled: Boolean = false, // Android 既定は off
+    val flashAttentionEnabled: Boolean = true, // 新規インストールの既定。prefill が遅くなるため off にしない
     val dynamicBatchSizeEnabled: Boolean = true, // 動的バッチサイズ調整
     val promptBatchSize: Int = 512, // プロンプト処理用バッチサイズ
     val generationBatchSize: Int = 128, // トークン生成用バッチサイズ

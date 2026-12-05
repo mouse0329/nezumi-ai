@@ -19,20 +19,11 @@ object OpenClAvailability {
     }
 
     /**
-     * 実際に llama.cpp が OpenCL バックエンドを初期化できるかをネイティブプローブで判定する。
-     *
-     * ライブラリファイルの存在だけでは「ロードできるが初期化に失敗する」端末を
-     * 見抜けず、Mini App API が嘘の available=true を返す原因になっていたため、
-     * 判定は GgufInferenceEngine のロード時チェックと同じ
-     * [LlamaBridge.nativeProbeGpuBackendAvailable] に委譲する。
-     * プローブ自体が失敗した (ネイティブ未ロード等) 場合のみ、従来のファイル存在
-     * ベース検出 [detect] にフォールバックする。
+     * メインプロセスでは llama_bridge をロードしない。
+     * 正確な初期化可否は :gguf の probeGpuBackend(OPENCL) を使う。
+     * ここではファイル/ICD の足切りのみ（設定 UI・Mini App 用）。
      */
-    private fun detectAtRuntime(): Boolean {
-        runCatching { LlamaBridge.nativeProbeGpuBackendAvailable(LlamaCppGpuBackend.OPENCL) }
-            .getOrNull()?.let { return it }
-        return detect()
-    }
+    private fun detectAtRuntime(): Boolean = detect()
 
     /** テスト用にキャッシュを捨てる。 */
     internal fun resetCacheForTests() {

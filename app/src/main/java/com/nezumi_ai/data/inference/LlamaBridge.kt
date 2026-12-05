@@ -19,15 +19,52 @@ object LlamaBridge {
 
     fun isLibraryLoaded(): Boolean = libraryLoaded
 
-    init {
-        try {
+    /**
+     * llama_bridge は :gguf プロセスでのみロードする。
+     * メインで System.loadLibrary すると、設定の probe / 見積もりで
+     * 本体が native クラッシュやドライバ障害の道連れになる。
+     */
+    @Synchronized
+    fun ensureLoaded(): Boolean {
+        if (libraryLoaded) return true
+        val process = currentProcessName()
+        if (!isGgufProcessName(process)) {
+            Log.e(
+                TAG,
+                "ANALYZE|iso|event=lib_load_refused|process=$process|ok=0"
+            )
+            return false
+        }
+        return try {
             System.loadLibrary("llama_bridge")
             libraryLoaded = true
-            Log.i(TAG, "llama_bridge loaded")
+            Log.i(TAG, "ANALYZE|iso|event=lib_loaded|process=$process|ok=1")
+            true
         } catch (e: UnsatisfiedLinkError) {
             libraryLoaded = false
             Log.e(TAG, "Failed to load llama_bridge", e)
+            false
         }
+    }
+
+    private fun currentProcessName(): String {
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                android.app.Application.getProcessName()
+            } else {
+                val pid = android.os.Process.myPid()
+                val cmd = java.io.File("/proc/$pid/cmdline").readBytes()
+                val end = cmd.indexOf(0).let { if (it < 0) cmd.size else it }
+                String(cmd, 0, end).ifBlank { "unknown" }
+            }
+        } catch (t: Throwable) {
+            "unknown"
+        }
+    }
+
+    private fun isGgufProcessName(name: String): Boolean {
+        // com.nezumi_ai:gguf / package:gguf
+        return name.endsWith(":gguf")
     }
 
     /** トークンストリーミング用コールバック（旧 RnLlamaNative.TokenCallback と同型） */

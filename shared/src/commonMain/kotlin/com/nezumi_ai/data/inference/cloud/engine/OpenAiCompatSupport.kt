@@ -30,15 +30,29 @@ internal object OpenAiCompatSupport {
     ): JsonObject {
         return buildJsonObject {
             put("model", model); put("stream", stream)
-            put("temperature", config.temperature.toDouble()); put("top_p", config.topP.toDouble())
-            config.maxTokens?.let { put("max_tokens", it) }
-            if (config.enableThinking && CloudThinkingEffort.openaiSupportsReasoningEffort(model)) {
-                put(
-                    "reasoning_effort",
-                    CloudThinkingEffort.normalize(config.thinkingEffort)
-                )
+            // gpt-5 / gpt-6 / o 系は max_tokens を拒否し max_completion_tokens を要求する。
+            // チャットスナップショットも max_completion_tokens だが reasoning_effort は 400 になる。
+            // reasoning が none 以外のときは temperature / top_p も 400（gpt-6-luna 等）。
+            // LM Studio など名前がこの系統でないエンドポイントは max_tokens のまま。
+            val effort = CloudThinkingEffort.openaiRequestEffort(
+                model, config.enableThinking, config.thinkingEffort
+            )
+            val allowSampling = CloudThinkingEffort.openaiAllowsSamplingParams(
+                model, config.enableThinking, config.thinkingEffort
+            )
+            if (CloudThinkingEffort.openaiUsesMaxCompletionTokens(model)) {
+                config.maxTokens?.let { put("max_completion_tokens", it) }
+            } else {
+                config.maxTokens?.let { put("max_tokens", it) }
             }
-            if (config.customStopTokens.isNotEmpty()) putJsonArray("stop") { config.customStopTokens.forEach { add(it) } }
+            if (allowSampling) {
+                put("temperature", config.temperature.toDouble())
+                put("top_p", config.topP.toDouble())
+            }
+            if (effort != null) put("reasoning_effort", effort)
+            if (allowSampling && effort == null && config.customStopTokens.isNotEmpty()) {
+                putJsonArray("stop") { config.customStopTokens.forEach { add(it) } }
+            }
             putJsonArray("messages") {
                 messages.forEach { msg ->
                     val role = when (msg.role) {

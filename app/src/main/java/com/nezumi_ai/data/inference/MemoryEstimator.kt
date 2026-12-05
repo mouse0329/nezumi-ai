@@ -112,21 +112,35 @@ object MemoryEstimator {
         MemoryEstimateCache.getGguf(modelPath, params)?.let {
             return EstimateResult.Success(it)
         }
-        if (!LlamaBridge.isLibraryLoaded()) {
-            return EstimateResult.Failure("llama_bridge library not loaded")
-        }
         if (!File(modelPath).exists()) {
             return EstimateResult.Failure("model file not found: $modelPath")
         }
 
+        // メインでは llama_bridge を載せず、:gguf に AIDL で見積もらせる。
         val rawJson = try {
-            LlamaBridge.nativeEstimateMemoryUsage(
-                modelPath,
-                params.nCtx,
-                params.nGpuLayers,
-                params.nBatch,
-                params.kvCacheType.nativeValue
-            )
+            if (LlamaBridge.isLibraryLoaded()) {
+                LlamaBridge.nativeEstimateMemoryUsage(
+                    modelPath,
+                    params.nCtx,
+                    params.nGpuLayers,
+                    params.nBatch,
+                    params.kvCacheType.nativeValue
+                )
+            } else {
+                val remote = MemoryEstimateRemote.estimateJson(
+                    modelPath,
+                    params.nCtx,
+                    params.nGpuLayers,
+                    params.nBatch,
+                    params.kvCacheType.nativeValue
+                )
+                if (remote == null) {
+                    return EstimateResult.Failure(
+                        "llama_bridge not in this process; remote :gguf estimate unavailable"
+                    )
+                }
+                remote
+            }
         } catch (e: Throwable) {
             Log.e(TAG, "nativeEstimateMemoryUsage threw", e)
             return EstimateResult.Failure("native call failed: ${e.message}")

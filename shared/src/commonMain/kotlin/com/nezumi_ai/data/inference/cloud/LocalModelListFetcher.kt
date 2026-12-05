@@ -89,11 +89,8 @@ object LocalModelListFetcher {
     fun isChatUsable(provider: CloudApiKeyStore.Provider, id: String): Boolean {
         val name = id.lowercase()
         if (name.isBlank()) return false
-        val banned = listOf(
-            "embed", "embedding", "tts", "whisper", "dall-e", "moderation",
-            "realtime", "transcribe", "imagen", "veo-", "aqa", "text-embedding"
-        )
-        if (banned.any { it in name }) return false
+        val bannedByName = CloudThinkingEffort.isNonChatGenerationModel(name)
+        if (bannedByName) return false
         if (name.startsWith("ft:") || ":ft-" in name) return false
         return when (provider) {
             CloudApiKeyStore.Provider.CLAUDE -> name.startsWith("claude") || "fable" in name || "mythos" in name

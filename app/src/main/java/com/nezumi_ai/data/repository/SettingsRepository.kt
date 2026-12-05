@@ -76,7 +76,11 @@ class SettingsRepository(
     
     suspend fun initializeSettingsIfNeeded(context: Context) {
         if (dao.getSettings() == null) {
-            val defaultThreads = InferenceConfig.getDefaultThreadCount()
+            // llama.rn / Off Grid: 性能クラスタ数を既定にする（全論理コアは使わない）。
+            val defaultThreads = runCatching {
+                com.nezumi_ai.data.inference.CpuCompatibility.performanceCoreCount()
+            }.getOrElse { InferenceConfig.getDefaultThreadCount() }
+                .coerceIn(InferenceConfig.MIN_THREADS, InferenceConfig.getMaxThreadCount())
             dao.insert(
                 SettingsEntity(
                     llamaCppThreads = defaultThreads

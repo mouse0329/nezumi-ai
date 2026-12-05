@@ -12,8 +12,9 @@ find_library(LOG_LIB log)
 option(LLAMA_BRIDGE_OPENCL "Enable OpenCL backend for llama_bridge (vendor/llama.cpp)" ON)
 option(LLAMA_BRIDGE_VULKAN "Enable Vulkan backend for llama_bridge (vendor/llama.cpp)" ON)
 
-# ICD loader / llama.cpp を SHARED にしない。APK に libOpenCL.so を同梱すると
+# OpenCL ICD loader を SHARED にしない。APK に libOpenCL.so を同梱すると
 # 端末側の vendor OpenCL と名前が衝突するため、静的リンクする。
+# llama.cpp は動的バックエンド (GGML_BACKEND_DL) の要件に合わせて共有ライブラリ化する。
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 # Debug APK でも推論コードを軽く最適化する。大規模なモデル実装へ -O3 を
@@ -257,7 +258,17 @@ if(EXISTS ${LLAMA_CPP_UPSTREAM_DIR}/CMakeLists.txt)
 
     # --- クロスコンパイル必須設定 ---
     set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
-    set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16+i8mm" CACHE STRING "" FORCE)
+    # arm64 は llama.rn / 本家 GGML_CPU_ALL_VARIANTS と同じく、
+    # dotprod / i8mm / ベースラインを別 .so にする。1本の .so に高い -march を
+    # 焼き込むと古い端末で SIGILL、逆に armv8-a のまま Q4_K が generic C になる。
+    # 実行時は ggml_backend_load_all_from_path がスコア最大のものを選ぶ。
+    if(ANDROID)
+        set(GGML_CPU_ARM_ARCH "" CACHE STRING "" FORCE)
+        set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
+        set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
+    else()
+        set(GGML_CPU_ARM_ARCH "armv8.2-a+dotprod+fp16+i8mm" CACHE STRING "" FORCE)
+    endif()
     set(GGML_OPENMP OFF CACHE BOOL "" FORCE)      # NDK に OpenMP パッケージが無い
     set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)   # Android 未対応
     set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)    # NDK stable API に無い
@@ -284,25 +295,68 @@ if(EXISTS ${LLAMA_CPP_UPSTREAM_DIR}/CMakeLists.txt)
         set(GGML_CPU_KLEIDIAI ON CACHE BOOL "" FORCE)
     endif()
 
+    # llama.cpp's dynamic backend loader requires BUILD_SHARED_LIBS.
+    set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
     add_subdirectory(${LLAMA_CPP_UPSTREAM_DIR} ${CMAKE_BINARY_DIR}/llama_cpp_upstream)
     if(TARGET ggml-vulkan AND NEZUMI_VULKAN_INCLUDE_DIR)
         target_include_directories(ggml-vulkan SYSTEM PRIVATE
             "${NEZUMI_VULKAN_INCLUDE_DIR}")
     endif()
 
+    # CPU バリアントと GPU バックエンドは MODULE。soname 付きだと APK が
+    # libggml-cpu-*.so.0 を実体にしてしまい、ロード側の "*.so" 検索に乗らない。
+    # 出力先を cmake ビルド配下の固定ディレクトリに寄せ、Gradle が jniLibs へコピーする。
+    function(nezumi_export_backend target)
+        if(NOT TARGET ${target})
+            return()
+        endif()
+        set(_dir "${CMAKE_BINARY_DIR}/nezumi-ggml-backends")
+        file(MAKE_DIRECTORY "${_dir}")
+        set_target_properties(${target} PROPERTIES
+            NO_SONAME ON
+            LIBRARY_OUTPUT_DIRECTORY "${_dir}"
+            RUNTIME_OUTPUT_DIRECTORY "${_dir}"
+        )
+        target_compile_options(${target} PRIVATE -O3)
+        target_compile_definitions(${target} PRIVATE NDEBUG)
+        target_link_options(${target} PRIVATE
+            -Wl,-z,max-page-size=16384
+            -Wl,-z,common-page-size=16384
+        )
+    endfunction()
+
+    set(_nezumi_cpu_variants)
+    if(ANDROID_ABI STREQUAL "arm64-v8a")
+        list(APPEND _nezumi_cpu_variants
+            android_armv8.0_1
+            android_armv8.2_1
+            android_armv8.2_2
+            android_armv8.6_1
+            android_armv9.0_1
+            android_armv9.2_1
+            android_armv9.2_2
+        )
+    elseif(ANDROID_ABI STREQUAL "x86_64")
+        list(APPEND _nezumi_cpu_variants
+            x64 sse42 sandybridge ivybridge piledriver haswell skylakex
+            cannonlake cascadelake icelake cooperlake zen4 alderlake sapphirerapids
+        )
+    endif()
+    foreach(_tag ${_nezumi_cpu_variants})
+        nezumi_export_backend(ggml-cpu-${_tag})
+    endforeach()
+    nezumi_export_backend(ggml-opencl)
+    nezumi_export_backend(ggml-vulkan)
+
         # Keep the app itself in Debug while compiling the llama.cpp inference
         # targets with Release-level optimization in every app build variant.
-    foreach(LLAMA_HOT_TARGET llama ggml ggml-base ggml-cpu ggml-opencl ggml-vulkan mtmd llama-common kleidiai)
+        # -march はここでは付けない。CPU カーネルの命令セットは各 ggml-cpu-* が持つ。
+        # メイン .so に i8mm を焼くと、バリアントを dlopen する前に SIGILL し得る。
+    foreach(LLAMA_HOT_TARGET llama ggml ggml-base mtmd llama-common kleidiai)
         if(TARGET ${LLAMA_HOT_TARGET})
             target_compile_options(${LLAMA_HOT_TARGET} PRIVATE
                 -O3)
             target_compile_definitions(${LLAMA_HOT_TARGET} PRIVATE NDEBUG)
-            # Android ABI 固有の最適化
-            if(ANDROID_ABI STREQUAL "arm64-v8a")
-                target_compile_options(${LLAMA_HOT_TARGET} PRIVATE
-                    -march=armv8.2-a+dotprod+fp16+i8mm
-                )
-            endif()
         endif()
     endforeach()
 else()

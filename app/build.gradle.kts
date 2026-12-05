@@ -180,6 +180,8 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // cmake 出力と jniLibs コピーが両方乗ってもマージを止めない
+            pickFirsts += "lib/arm64-v8a/libggml-*.so"
         }
     }
 
@@ -207,6 +209,56 @@ android {
 
     lint {
         baseline = file("lint-baseline.xml")
+    }
+}
+
+// ggml の CPU バリアントは MODULE ライブラリなので、AGP が主 .so と一緒に
+// パッケージしないことがある。cmake が書き出した libggml-*.so を jniLibs に載せる。
+val ggmlJniOutputDir = objects.directoryProperty().apply {
+    set(layout.buildDirectory.dir("generated/nezumiJni"))
+}
+
+fun org.gradle.api.tasks.Copy.flattenGgmlBackends() {
+    duplicatesStrategy = org.gradle.api.file.DuplicatesStrategy.INCLUDE
+    into(ggmlJniOutputDir.dir("arm64-v8a"))
+    from(fileTree(projectDir.resolve(".cxx")) {
+        include("**/nezumi-ggml-backends/libggml-*.so")
+    })
+    eachFile {
+        path = name
+    }
+    includeEmptyDirs = false
+}
+
+val syncGgmlBackendsDebug = tasks.register<Copy>("syncGgmlBackendsDebug") {
+    flattenGgmlBackends()
+    dependsOn(tasks.matching { it.name == "externalNativeBuildDebug" })
+}
+
+val syncGgmlBackendsRelease = tasks.register<Copy>("syncGgmlBackendsRelease") {
+    flattenGgmlBackends()
+    dependsOn(tasks.matching { it.name == "externalNativeBuildRelease" })
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(syncGgmlBackendsDebug) {
+            ggmlJniOutputDir
+        }
+    }
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(syncGgmlBackendsRelease) {
+            ggmlJniOutputDir
+        }
+    }
+}
+
+tasks.configureEach {
+    when (name) {
+        "mergeDebugJniLibFolders" -> dependsOn(syncGgmlBackendsDebug)
+        "mergeReleaseJniLibFolders" -> dependsOn(syncGgmlBackendsRelease)
+        "mergeDebugNativeLibs" -> dependsOn("syncGgmlBackendsDebug")
+        "mergeReleaseNativeLibs" -> dependsOn("syncGgmlBackendsRelease")
     }
 }
 

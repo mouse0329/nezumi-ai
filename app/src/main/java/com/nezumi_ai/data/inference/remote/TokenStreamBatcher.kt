@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 suspend fun collectBatchedForBinder(
     source: Flow<String>,
-    windowMillis: Long = 40L,
+    windowMillis: Long = 16L,
     onBatch: (String) -> Unit
 ) {
     val buffer = StringBuilder()

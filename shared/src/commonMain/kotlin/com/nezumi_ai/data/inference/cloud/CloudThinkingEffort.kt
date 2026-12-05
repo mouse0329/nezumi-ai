@@ -17,8 +17,35 @@ object CloudThinkingEffort {
     const val HIGH = "high"
     const val MAX = "max"
     const val MINIMAL = "minimal"
+    const val NONE = "none"
+    const val XHIGH = "xhigh"
 
     val GRADED = listOf(LOW, MEDIUM, HIGH)
+
+    private val OPENAI_NONE_TO_XHIGH = listOf(NONE, LOW, MEDIUM, HIGH, XHIGH)
+    private val OPENAI_NONE_TO_MAX = listOf(NONE, LOW, MEDIUM, HIGH, XHIGH, MAX)
+    private val OPENAI_LOW_TO_XHIGH = listOf(LOW, MEDIUM, HIGH, XHIGH)
+    private val OPENAI_LOW_TO_MAX = listOf(LOW, MEDIUM, HIGH, XHIGH, MAX)
+    private val OPENAI_PRO_XHIGH = listOf(MEDIUM, HIGH, XHIGH)
+
+    private val NON_CHAT_GENERATION_TOKENS = listOf(
+        "embed", "embedding", "text-embedding",
+        "tts", "whisper", "transcribe", "realtime",
+        "dall-e", "moderation",
+        "imagen", "veo-", "aqa",
+        "gpt-image", "-image", "image-", "image_",
+        "sora",
+        "speech", "gpt-audio", "audio-preview", "native-audio",
+        "lyria", "musicgen", "music-gen",
+        "stable-diffusion", "sdxl"
+    )
+    private val FLUX_MODEL = Regex("""(?:^|[^a-z0-9])flux(?:[^a-z0-9]|$)""")
+    private val OPENAI_O_SERIES = Regex("""(?:^|[^a-z0-9])o[134](?:[^a-z0-9]|$)""")
+    private val OPENAI_O1_NO_EFFORT = Regex("""(?:^|[^a-z0-9])o1-(?:preview|mini)(?:[^a-z0-9]|$)""")
+    private val OPENAI_CHAT_SNAPSHOT = Regex("""(?:^|[^a-z0-9])chat(?:[^a-z0-9]|$)""")
+    private val OPENAI_PRO = Regex("""(?:^|[^a-z0-9])pro(?:[^a-z0-9]|$)""")
+    private val OPENAI_GPT61_SOL = Regex("""gpt-6[.\-]1[.\-]sol""")
+    private val OPENAI_GPT62 = Regex("""gpt-6[.\-]2(?:[^0-9]|$)""")
 
     enum class GeminiThinkingMode { NONE, LEVEL, BUDGET }
 
@@ -141,9 +168,8 @@ object CloudThinkingEffort {
     fun geminiMode(model: String): GeminiThinkingMode {
         val name = model.lowercase()
         if (!name.contains("gemini")) return GeminiThinkingMode.NONE
-        if (name.contains("embed") || name.contains("imagen") || name.contains("veo") || name.contains("aqa")) {
-            return GeminiThinkingMode.NONE
-        }
+        // 画像生成・音声生成・埋め込みは思考エフォートを持たない。
+        if (isNonChatGenerationModel(name)) return GeminiThinkingMode.NONE
         if (name.contains("gemini-3") || name.contains("gemini-4")) return GeminiThinkingMode.LEVEL
         if (name.contains("gemini-2.5") || name.contains("gemini-2-5")) return GeminiThinkingMode.BUDGET
         return GeminiThinkingMode.NONE
@@ -187,19 +213,109 @@ object CloudThinkingEffort {
         return if (desired == 0) 0 else desired.coerceAtLeast(floor)
     }
 
-    fun openaiSupportsReasoningEffort(model: String): Boolean {
+    /**
+     * チャット補完に載らない画像生成・音声生成・埋め込みなど。
+     * 入力が画像/音声の LLM（gpt-4o、qwen2-audio など）はここには入れない。
+     */
+    fun isNonChatGenerationModel(model: String): Boolean {
         val name = model.lowercase()
-        if (name.contains("embed") || name.contains("tts") || name.contains("whisper") ||
-            name.contains("dall-e") || name.contains("moderation") || name.contains("realtime") ||
-            name.contains("transcribe") || name.contains("image")
-        ) return false
-        return name.contains("o1") || name.contains("o3") || name.contains("o4") ||
-            name.contains("gpt-5") || name.contains("gpt-6") || name.contains("reasoning")
+        if (NON_CHAT_GENERATION_TOKENS.any { it in name }) return true
+        return FLUX_MODEL.containsMatchIn(name)
+    }
+
+    /**
+     * Chat Completions が max_tokens を拒否する系統。
+     * チャットスナップショット（gpt-5-chat-latest 等）も含まれる。エフォート非対応とは別。
+     * LM Studio など名前が gpt-5 / gpt-6 / o 系でないモデルは false。
+     */
+    fun openaiUsesMaxCompletionTokens(model: String): Boolean {
+        val name = model.lowercase()
+        if (isNonChatGenerationModel(name)) return false
+        if (OPENAI_O_SERIES.containsMatchIn(name)) return true
+        return "gpt-5" in name || "gpt-6" in name
+    }
+
+    /** reasoning_effort を受けるモデルだけ true。チャット別名・Cyber・画像/音声は false。 */
+    fun openaiSupportsReasoningEffort(model: String): Boolean = openaiApiEffortLevels(model).isNotEmpty()
+
+    /**
+     * API が受ける reasoning_effort の全段階。none を含む。
+     * UI のセグメントは [openaiControl] が none を除いたもの（オフはトグル）。
+     */
+    fun openaiApiEffortLevels(model: String): List<String> {
+        val name = model.lowercase()
+        if (isNonChatGenerationModel(name)) return emptyList()
+        if ("cyber" in name) return emptyList()
+        if (OPENAI_CHAT_SNAPSHOT.containsMatchIn(name)) return emptyList()
+        if (OPENAI_O1_NO_EFFORT.containsMatchIn(name)) return emptyList()
+        val gpt5 = "gpt-5" in name
+        val gpt6 = "gpt-6" in name
+        val oSeries = OPENAI_O_SERIES.containsMatchIn(name)
+        if (!gpt5 && !gpt6 && !oSeries) return emptyList()
+        if ("codex" in name) return OPENAI_LOW_TO_XHIGH
+        if (oSeries && !gpt5 && !gpt6) {
+            return if (OPENAI_PRO.containsMatchIn(name)) listOf(HIGH) else GRADED
+        }
+        if (gpt6) return openaiGpt6Levels(name)
+        return openaiGpt5Levels(name)
+    }
+
+    /**
+     * 送る reasoning_effort。非対応モデルは null（フィールドを付けない）。
+     * none を受けるモデルで思考オフのときは none。受けないモデルは最も弱い対応値。
+     */
+    fun openaiRequestEffort(model: String, enableThinking: Boolean, effort: String?): String? {
+        val api = openaiApiEffortLevels(model)
+        if (api.isEmpty()) return null
+        if (!enableThinking && NONE in api) return NONE
+        return normalize(effort, api.filter { it != NONE }.ifEmpty { api })
+    }
+
+    /** temperature / top_p を付けてよいか。none 以外の reasoning では 400 になる。 */
+    fun openaiAllowsSamplingParams(model: String, enableThinking: Boolean, effort: String?): Boolean {
+        val sent = openaiRequestEffort(model, enableThinking, effort)
+        return sent == null || sent == NONE
     }
 
     private fun openaiControl(model: String): ThinkingControl {
-        if (!openaiSupportsReasoningEffort(model)) return ThinkingControl.HIDDEN
-        return ThinkingControl(showToggle = true, canDisable = true, effortLevels = GRADED)
+        val api = openaiApiEffortLevels(model)
+        if (api.isEmpty()) return ThinkingControl.HIDDEN
+        val levels = api.filter { it != NONE }
+        return ThinkingControl(
+            showToggle = true,
+            canDisable = NONE in api,
+            effortLevels = levels.ifEmpty { api }
+        )
+    }
+
+    /** gpt-6 Astra / 6.1 Sol / 6.2 は none が 400。Luna / Sol / Terra は none..max。 */
+    private fun openaiGpt6Levels(name: String): List<String> {
+        val noNone = "astra" in name ||
+            OPENAI_GPT61_SOL.containsMatchIn(name) ||
+            OPENAI_GPT62.containsMatchIn(name)
+        return if (noNone) OPENAI_LOW_TO_MAX else OPENAI_NONE_TO_MAX
+    }
+
+    private fun openaiGpt5Levels(name: String): List<String> {
+        val minor = openaiMinor(name, 5)
+        val pro = OPENAI_PRO.containsMatchIn(name)
+        if (minor == null) {
+            // gpt-5 / mini / nano。pro は high だけ。
+            return if (pro) listOf(HIGH) else listOf(MINIMAL, LOW, MEDIUM, HIGH)
+        }
+        if (pro) return if (minor >= 2) OPENAI_PRO_XHIGH else listOf(MEDIUM, HIGH)
+        return when {
+            minor <= 1 -> listOf(NONE, LOW, MEDIUM, HIGH)
+            minor <= 5 -> OPENAI_NONE_TO_XHIGH
+            else -> OPENAI_NONE_TO_MAX
+        }
+    }
+
+    /** gpt-5.4 と gpt-5-4 は minor。gpt-5-2025-08-07 の日付は minor にしない。 */
+    private fun openaiMinor(name: String, major: Int): Int? {
+        Regex("""gpt-$major\.(\d+)""").find(name)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+        Regex("""gpt-$major-(\d{1,2})(?:[^0-9]|$)""").find(name)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+        return null
     }
 
     /** output_config.effort を受ける世代。Opus 4.5 は budget と併用。4.6 以降は adaptive。 */
