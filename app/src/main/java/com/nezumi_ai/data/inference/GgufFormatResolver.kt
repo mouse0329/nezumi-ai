@@ -102,6 +102,10 @@ object GgufFormatResolver {
     fun resolveChatTemplateText(appContext: Context?, modelPath: String): String? {
         if (modelPath.isBlank()) return null
         if (appContext != null) {
+            val selection = PromptTemplateStore.getSelection(appContext, modelPath)
+            if (selection.mode == PromptTemplateStore.MODE_CUSTOM && selection.customTemplate.isBlank()) {
+                return null
+            }
             val selected = runCatching {
                 PromptTemplateStore.resolveTemplate(appContext, modelPath)
             }.getOrNull()

@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import com.nezumi_ai.presentation.ui.composable.SvgSpinner
 import com.nezumi_ai.data.inference.MediaTokenProgress
@@ -397,42 +398,50 @@ fun AiMessageItem(
                 .widthIn(max = 280.dp)
                 .trackHeightChanges(onBodySizeChanged)
         ) {
-            if (message.isStreaming && visibleContent.isBlank()) {
-                // 出力場所に点滅待機インジケータ（出力開始で消す）
-                OutputWaitingIndicator(
-                    hasThinking = !thinking.isNullOrBlank(),
-                    isMultimodal = !message.imageUri.isNullOrBlank() || !message.audioUri.isNullOrBlank()
-                )
-            } else if (message.isStreaming) {
-                // 途中で止まったら3秒以上で再表示
-                var showStalledWaiting by remember(message.id) { mutableStateOf(false) }
-                var lastChange by remember(message.id) { mutableLongStateOf(System.currentTimeMillis()) }
-                LaunchedEffect(visibleContent) {
-                    lastChange = System.currentTimeMillis()
-                    showStalledWaiting = false
-                }
-                LaunchedEffect(message.isStreaming, visibleContent) {
-                    if (!message.isStreaming) return@LaunchedEffect
-                    while (true) {
-                        delay(500)
-                        if (System.currentTimeMillis() - lastChange >= 3000L) {
-                            showStalledWaiting = true
-                        }
-                    }
-                }
-                Column {
-                    InlineToolCallMessageBody(
-                        content = visibleContent,
-                        toolResults = toolResults,
-                        isStreaming = message.isStreaming,
-                        onSaveDocument = onSaveDocument
-                    )
-                    if (showStalledWaiting) {
-                        Spacer(modifier = Modifier.height(4.dp))
+            if (message.isStreaming) {
+                // 待機インジケータはフェードアウト、本文は同時にフェードインさせる。
+                Crossfade(
+                    targetState = visibleContent.isBlank(),
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    label = "stream_fade"
+                ) { waiting ->
+                    if (waiting) {
                         OutputWaitingIndicator(
                             hasThinking = !thinking.isNullOrBlank(),
                             isMultimodal = !message.imageUri.isNullOrBlank() || !message.audioUri.isNullOrBlank()
                         )
+                    } else {
+                        // 途中で止まったら3秒以上で再表示
+                        var showStalledWaiting by remember(message.id) { mutableStateOf(false) }
+                        var lastChange by remember(message.id) { mutableLongStateOf(System.currentTimeMillis()) }
+                        LaunchedEffect(visibleContent) {
+                            lastChange = System.currentTimeMillis()
+                            showStalledWaiting = false
+                        }
+                        LaunchedEffect(message.isStreaming, visibleContent) {
+                            if (!message.isStreaming) return@LaunchedEffect
+                            while (true) {
+                                delay(500)
+                                if (System.currentTimeMillis() - lastChange >= 3000L) {
+                                    showStalledWaiting = true
+                                }
+                            }
+                        }
+                        Column {
+                            InlineToolCallMessageBody(
+                                content = visibleContent,
+                                toolResults = toolResults,
+                                isStreaming = message.isStreaming,
+                                onSaveDocument = onSaveDocument
+                            )
+                            if (showStalledWaiting) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                OutputWaitingIndicator(
+                                    hasThinking = !thinking.isNullOrBlank(),
+                                    isMultimodal = !message.imageUri.isNullOrBlank() || !message.audioUri.isNullOrBlank()
+                                )
+                            }
+                        }
                     }
                 }
             } else {

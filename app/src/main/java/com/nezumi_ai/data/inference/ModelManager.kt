@@ -542,7 +542,7 @@ class ModelManager(
 
     /**
      * ユーザー選択の明示 Jinja テンプレートでレンダリングする。
-     * 失敗時 (空/非 GGUF) は null で呼び出し側が内蔵 GGUF テンプレートへフォールバックする。
+     * 失敗時 (空/非 GGUF) は null を返す。
      */
     suspend fun formatGgufChatTemplateWithJinja(
         messagesJson: String,

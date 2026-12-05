@@ -470,7 +470,9 @@ internal class GenerationCoordinator(
             // ネイティブ (GGUF chat_template) 適用中はテンプレート側が prefill を制御するため、
             // Kotlin 側の `<think>` seed は二重適用になるので抑制する。
             val nativeGgufTemplateActive =
-                vm.isGgufEngineModel(engineModelName) && manager.hasGgufChatTemplate()
+                vm.isGgufEngineModel(engineModelName) &&
+                    !GgufFormatResolver.resolveChatTemplateText(vm.appContext, engineModelName).isNullOrBlank() &&
+                    manager.hasGgufChatTemplate()
             val markupSpec = runCatching {
                 GgufFormatResolver.resolveMarkupSpec(engineModelName, vm.appContext)
             }.getOrDefault(ChatMarkupSpec.DEFAULT)
@@ -484,14 +486,10 @@ internal class GenerationCoordinator(
                 resolvedThinkStyle == ModelNameHeuristics.ThinkingPromptStyle.ASSISTANT_TAG ||
                     resolvedThinkStyle == ModelNameHeuristics.ThinkingPromptStyle.GEMMA4_CHANNEL ||
                     resolvedThinkStyle == ModelNameHeuristics.ThinkingPromptStyle.QWEN_ASSISTANT_PREFILL
-            val chatTemplateText = GgufFormatResolver.resolveChatTemplateText(vm.appContext, engineModelName)
-            // Granite 4.2 公式 jinja は add_generation_prompt で
-            // `<|im_start|>assistant\n<think>\n` をプロンプト末尾に置く。
-            // 開きタグは出力に出ず、閉じタグ `</think>` だけが生成される。
             val promptOpenedThink =
                 config.enableThinking &&
                     vm.isGgufEngineModel(engineModelName) &&
-                    ModelNameHeuristics.templatePrefillsOpenThink(chatTemplateText.orEmpty())
+                    ModelNameHeuristics.promptEndsWithOpenThink(promptForModel)
             val implicitThinkPrefill =
                 config.enableThinking &&
                     vm.isGgufEngineModel(engineModelName) &&
@@ -506,11 +504,10 @@ internal class GenerationCoordinator(
                 if (markupSpec.containsThinkingOpen(raw)) return raw
                 return "<think>\n$raw"
             }
-            fun treatUnmarkedAsThinking(raw: String, streaming: Boolean): Boolean {
+            fun treatUnmarkedAsThinking(raw: String): Boolean {
                 if (!config.enableThinking || !isGgufStream) return false
                 if (markupSpec.containsThinkingClose(raw)) return false
-                if (markupSpec.containsThinkingOpen(raw) || implicitThinkPrefill || promptOpenedThink) return true
-                return streaming && markupSpec.supportsThinking
+                return markupSpec.containsThinkingOpen(raw) || implicitThinkPrefill || promptOpenedThink
             }
             var lastPersistedContent = ""
             var lastPersistedThinking: String? = null
@@ -857,7 +854,7 @@ internal class GenerationCoordinator(
                                         // llama.cpp 側のパーサー (部分パース) を優先する。
                                         // テンプレ未適用時は null が返るため Kotlin パーサーにフォールバックする。
                                         val nativeStreamParsed =
-                                            if (vm.isGgufEngineModel(engineModelName)) {
+                                            if (nativeGgufTemplateActive) {
                                                 runCatching {
                                                     manager.parseGgufChatOutput(
                                                         rawForThinkParse(answerBuilder.toString()),
@@ -897,8 +894,7 @@ internal class GenerationCoordinator(
                                                 val salvaged = Gemma4ThinkingParser.parseStreaming(
                                                     rawInput = rawForThinkParse(answerBuilder.toString()),
                                                     treatUnmarkedInputAsThinking = treatUnmarkedAsThinking(
-                                                        rawForThinkParse(answerBuilder.toString()),
-                                                        streaming = true
+                                                        rawForThinkParse(answerBuilder.toString())
                                                     ),
                                                     preserveToolCallTags = true,
                                                     spec = markupSpec,
@@ -934,8 +930,7 @@ internal class GenerationCoordinator(
                                             Gemma4ThinkingParser.parseStreaming(
                                                 rawInput = rawAccum,
                                                 treatUnmarkedInputAsThinking = treatUnmarkedAsThinking(
-                                                    rawAccum,
-                                                    streaming = true
+                                                    rawAccum
                                                 ),
                                                 preserveToolCallTags = true,
                                                 spec = markupSpec,
@@ -1220,8 +1215,7 @@ internal class GenerationCoordinator(
             val finalParsed = Gemma4ThinkingParser.parse(
                 rawInput = rawForThinkParse(answerBuilder.toString()),
                 treatUnmarkedInputAsThinking = treatUnmarkedAsThinking(
-                    rawForThinkParse(answerBuilder.toString()),
-                    streaming = false
+                    rawForThinkParse(answerBuilder.toString())
                 ),
                 preserveToolCallTags = true,
                 spec = markupSpec,
@@ -1638,8 +1632,6 @@ internal class GenerationCoordinator(
  // 停止直後はネイティブ KV に途中トークンが残っているため、
                 //   次回推論開始前に必ずクリアさせる。実際のクリアは stopGenerationInternal
                 //   と、次回 inference へのエントリで二重に守られる。
-                //   ViewModel 側の formatChatSingle 追跡も無効化しないと、空 KV に suffix だけ送る。
-                vm.invalidateGgufKvCacheTracking("cancel/forceClear")
                 runCatching { vm.requireModelManager().requestForceClearBeforeNextInference() }
                     .onFailure { Log.w(ChatViewModel.TAG, "requestForceClearBeforeNextInference (on cancel) failed", it) }
                 Log.d(ChatViewModel.TAG, "Generation cancelled: ${t.message}")

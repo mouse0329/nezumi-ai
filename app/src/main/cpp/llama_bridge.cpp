@@ -65,18 +65,27 @@
 
 // llama.rn の set_best_cores 相当。:gguf プロセスを高速コアに寄せる。
 // GPU 設定は触らない。ユーザーが指定したスレッド数分だけ最速コアを使う。
-static void nezumi_pin_process_to_fast_cores(int n_threads)
+// 戻り値: 実際に使える性能コア数（0 = 不明）。:gguf は /foreground cpuset のため
+// X3 (cpu8) が使えず、perf コア数より多いスレッドを載せるとスピン待ちで極端に遅くなる。
+static int nezumi_pin_process_to_fast_cores(int n_threads)
 {
     if (n_threads <= 0)
-        return;
+        return 0;
     const int max_threads = static_cast<int>(std::thread::hardware_concurrency());
     if (max_threads <= 0)
-        return;
+        return 0;
+
+    // cpuset が許可している CPU だけを対象にする。
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    const bool have_allowed = sched_getaffinity(0, sizeof(allowed), &allowed) == 0;
 
     std::vector<std::pair<int, int>> cores; // (max_freq, cpu_id)
     cores.reserve(static_cast<size_t>(max_threads));
     for (int i = 0; i < max_threads; ++i)
     {
+        if (have_allowed && !CPU_ISSET(i, &allowed))
+            continue;
         const std::string path =
             "/sys/devices/system/cpu/cpu" + std::to_string(i) + "/cpufreq/cpuinfo_max_freq";
         std::ifstream f(path);
@@ -102,6 +111,8 @@ static void nezumi_pin_process_to_fast_cores(int n_threads)
     }
     if (perf.empty())
         perf = cores;
+    if (perf.empty())
+        return 0;
 
     // ピン留め対象は性能コアだけ。n_threads が多い場合は共有させる。
     const int use = std::min(static_cast<int>(perf.size()),
@@ -117,7 +128,7 @@ static void nezumi_pin_process_to_fast_cores(int n_threads)
     if (sched_setaffinity(0, sizeof(set), &set) != 0)
     {
         LOGW("nezumi_pin_process_to_fast_cores: sched_setaffinity failed errno=%d", errno);
-        return;
+        return 0;
     }
     // 推論プロセスの優先度を少し上げる（root 不要の範囲）。
     if (setpriority(PRIO_PROCESS, 0, -5) != 0)
@@ -135,6 +146,7 @@ static void nezumi_pin_process_to_fast_cores(int n_threads)
     LOGI("ANALYZE|cpu_affinity|n_threads=%d|perf_cores=%d|%s",
          n_threads, mask_n, msg.c_str());
     (void)use;
+    return mask_n;
 }
 
 
@@ -1372,8 +1384,13 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaInit(
     nc->batch = common_batch(ctx); // 生成用バッチ (CLI の ctx.batch 相当)
     // CPU 推論でも big.LITTLE の小コアに落ちないよう、設定スレッド数分の最速コアへ寄せる。
     // GPU バックエンド選択は変更しない（ユーザー主体）。
-    nezumi_pin_process_to_fast_cores(std::max(static_cast<int>(cparams.n_threads),
-                                              static_cast<int>(cparams.n_threads_batch)));
+    const int usable_cores = nezumi_pin_process_to_fast_cores(
+        std::max(static_cast<int>(cparams.n_threads), static_cast<int>(cparams.n_threads_batch)));
+    if (usable_cores > 0)
+    {
+        cparams.n_threads = std::min(cparams.n_threads, usable_cores);
+        cparams.n_threads_batch = std::min(cparams.n_threads_batch, usable_cores);
+    }
     llama_set_n_threads(ctx, cparams.n_threads, cparams.n_threads_batch);
     env->GetJavaVM(&nc->jvm);
 
@@ -1388,7 +1405,7 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaInit(
         // ビジョンエンコードのスレッド数は設定で制御（0 = LLM と同じ n_threads）。
         // UI フレームドロップ防止のため上限を設けられる。
         mctx_params.use_gpu = projector_use_gpu == JNI_TRUE;
-        const int vision_thr = (vision_threads > 0) ? std::min(n_threads, vision_threads) : n_threads;
+        const int vision_thr = (vision_threads > 0) ? std::min(static_cast<int>(cparams.n_threads), vision_threads) : static_cast<int>(cparams.n_threads);
         mctx_params.n_threads = vision_thr;
         mctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO; // CLI 既定 (CLIP 側で自動判定)
         mctx_params.warmup = true;                                 // CLI 既定

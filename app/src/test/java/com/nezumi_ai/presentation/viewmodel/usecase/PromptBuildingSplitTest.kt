@@ -52,6 +52,19 @@ class PromptBuildingSplitTest {
     }
 
     @Test
+    fun dropOldestConversationTurn_preservesLatestUserAndWholeTurns() {
+        val messages = listOf(
+            msg("user", "old", 1),
+            msg("assistant", "old answer", 2),
+            msg("user", "latest", 3)
+        )
+        val remaining = promptBuilding.dropOldestConversationTurn(messages)
+        assertEquals(listOf(messages.last()), remaining)
+        assertEquals(remaining, promptBuilding.dropOldestConversationTurn(remaining))
+        assertEquals(remaining, promptBuilding.dropOldestConversationTurn(listOf(messages[1], messages[2])))
+    }
+
+    @Test
     fun buildMemorySearchQuery_takesLastUserAndAssistant() {
         val q = promptBuilding.buildMemorySearchQuery(
             listOf(

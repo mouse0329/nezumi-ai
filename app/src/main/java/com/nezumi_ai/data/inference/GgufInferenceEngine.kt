@@ -754,13 +754,13 @@ class GgufInferenceEngine(
         reasoningEffort: String = ""
     ): String = withContext(Dispatchers.IO) {
         val context = llamaCppCtx ?: return@withContext ""
-        normalizeAssistantGenerationPrompt(context.applyGgufChatTemplate(
+        context.applyGgufChatTemplate(
             messagesJson = messagesJson,
             toolsJson = toolsJson,
             enableThinking = enableThinking,
             reasoningEffort = reasoningEffort,
             addGenerationPrompt = true
-        ))
+        )
     }
 
     /**
@@ -776,14 +776,14 @@ class GgufInferenceEngine(
         reasoningEffort: String = ""
     ): String = withContext(Dispatchers.IO) {
         val context = llamaCppCtx ?: return@withContext ""
-        normalizeAssistantGenerationPrompt(context.applyJinjaChatTemplate(
+        context.applyJinjaChatTemplate(
             messagesJson = messagesJson,
             chatTemplate = chatTemplate,
             toolsJson = toolsJson,
             enableThinking = enableThinking,
             reasoningEffort = reasoningEffort,
             addGenerationPrompt = true
-        ))
+        )
     }
 
     /**
@@ -810,23 +810,6 @@ class GgufInferenceEngine(
             chatTemplate = chatTemplate,
             enableThinking = enableThinking
         )
-    }
-
-    private fun normalizeAssistantGenerationPrompt(prompt: String): String {
-        if (prompt.isEmpty()) return prompt
-        val markers = listOf(
-            "<start_of_turn>model\\n",
-            "<|im_start|>assistant\\n",
-            "<|start_header_id|>assistant<|end_header_id|>\\n\\n"
-        )
-        var normalized = prompt
-        markers.forEach { marker ->
-            val duplicate = marker + marker
-            while (normalized.contains(duplicate)) {
-                normalized = normalized.replace(duplicate, marker)
-            }
-        }
-        return normalized
     }
 
     // ─── 推論 ─────────────────────────────────────────────────────

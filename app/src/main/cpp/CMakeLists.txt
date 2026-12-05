@@ -292,12 +292,26 @@ if(EXISTS ${LLAMA_CPP_UPSTREAM_DIR}/CMakeLists.txt)
     endif()
 
     if(ANDROID_ABI STREQUAL "arm64-v8a")
-        set(GGML_CPU_KLEIDIAI ON CACHE BOOL "" FORCE)
+        # Tensor G3 では q4_K/q5_K の KleidiAI カーネルが無く、repack より遅い経路に
+        # 乗ってしまう。llama.rn と同じく repack (dotprod/i8mm) のみ使う。
+        set(GGML_CPU_KLEIDIAI OFF CACHE BOOL "" FORCE)
     endif()
 
     # llama.cpp's dynamic backend loader requires BUILD_SHARED_LIBS.
     set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
     add_subdirectory(${LLAMA_CPP_UPSTREAM_DIR} ${CMAKE_BINARY_DIR}/llama_cpp_upstream)
+
+    # armv9 CPU バリアントは vendor llama.cpp 側で生成しない。
+    # ggml_add_backend_library() が add_dependencies(ggml ...) するため、
+    # EXCLUDE_FROM_ALL だけでは ninja が armv9 をビルドしてしまう。
+    if(ANDROID)
+        foreach(_bad ggml-cpu-android_armv9.0_1 ggml-cpu-android_armv9.2_1 ggml-cpu-android_armv9.2_2)
+            if(TARGET ${_bad})
+                message(FATAL_ERROR "armv9 CPU variant ${_bad} should not be created")
+            endif()
+        endforeach()
+    endif()
+
     if(TARGET ggml-vulkan AND NEZUMI_VULKAN_INCLUDE_DIR)
         target_include_directories(ggml-vulkan SYSTEM PRIVATE
             "${NEZUMI_VULKAN_INCLUDE_DIR}")
@@ -332,9 +346,9 @@ if(EXISTS ${LLAMA_CPP_UPSTREAM_DIR}/CMakeLists.txt)
             android_armv8.2_1
             android_armv8.2_2
             android_armv8.6_1
-            android_armv9.0_1
-            android_armv9.2_1
-            android_armv9.2_2
+            # armv9.0/9.2 は KleidiAI q4_K/q5_K が SME2 専用になりやすく、
+            # Tensor G3 等で generic フォールバックして極端に遅くなる。
+            # llama.rn と同様に armv8.6 (dotprod+i8mm) を上限にする。
         )
     elseif(ANDROID_ABI STREQUAL "x86_64")
         list(APPEND _nezumi_cpu_variants

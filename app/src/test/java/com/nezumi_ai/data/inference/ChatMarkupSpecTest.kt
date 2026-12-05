@@ -127,6 +127,28 @@ class ChatMarkupSpecTest {
     }
 
     @Test
+    fun renderedPromptDeterminesWhetherThinkingWasPrefilled() {
+        val open = "<|im_start|>assistant\n<think>\n"
+        val closed = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        val noPrefill = "<|im_start|>assistant\n"
+
+        assertTrue(ModelNameHeuristics.promptEndsWithOpenThink(open))
+        assertFalse(ModelNameHeuristics.promptEndsWithOpenThink(closed))
+        assertFalse(ModelNameHeuristics.promptEndsWithOpenThink(noPrefill))
+        val visible = Gemma4ThinkingParser.parseStreaming(
+            rawInput = "Hello",
+            treatUnmarkedInputAsThinking = ModelNameHeuristics.promptEndsWithOpenThink(noPrefill),
+        )
+        assertEquals("Hello", visible.answer)
+        val thinking = Gemma4ThinkingParser.parseStreaming(
+            rawInput = "Planning",
+            treatUnmarkedInputAsThinking = ModelNameHeuristics.promptEndsWithOpenThink(open),
+        )
+        assertEquals("Planning", thinking.thinking)
+        assertEquals("", thinking.answer)
+    }
+
+    @Test
     fun resolveThinkingPromptStyle_prefers_template_over_model_name() {
         val qwenNamed = "Qwen3-8B-Q4_K_M.gguf"
         val gemmaTemplate = "{% if enable_thinking %}<|think|>{% endif %}<|channel>thought\n<channel|>"

@@ -13,6 +13,12 @@ ModelManager -> GgufInferenceEngine -> LlamaCppContext -> LlamaBridge
            -> libllama_bridge.so -> vendor/llama.cpp
 ```
 
+### チャットテンプレートと KV キャッシュ
+
+各ターンで選択中のテンプレートを履歴全体に適用し、ネイティブ側で実際のトークンを照合して KV キャッシュを再利用します。不一致時は再評価するため、複数ターン目の prefill が遅くなる場合があります。推定コンテキスト長を超える場合は古い会話ターンから除外して再レンダリングし、テンプレートの途中を切り落としません。最新ターンだけでも収まらない場合はエラーになります。
+
+Thinking の開きタグをテンプレートが先に出したかは、レンダリング後のプロンプト末尾で判定します。テンプレートによっては Thinking を無効にできません。
+
 ## 最適化機能の使用
 
 GgufInferenceEngineは無効化されていますが、最適化機能（PerformanceMonitor、OptimizationConfig）は**RnLlamaInferenceEngine**で使用できます。

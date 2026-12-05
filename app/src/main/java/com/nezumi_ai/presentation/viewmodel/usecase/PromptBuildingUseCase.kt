@@ -35,6 +35,19 @@ class PromptBuildingUseCase {
         return trimmed
     }
 
+    fun dropOldestConversationTurn(messages: List<MessageEntity>): List<MessageEntity> {
+        val firstUser = messages.indexOfFirst { it.role == "user" }
+        if (firstUser > 0) return messages.drop(firstUser)
+        if (firstUser < 0) return messages
+        val nextUser = messages.indexOfFirstAfter(firstUser) { it.role == "user" }
+        return if (nextUser > 0) messages.drop(nextUser) else messages
+    }
+
+    private inline fun <T> List<T>.indexOfFirstAfter(index: Int, predicate: (T) -> Boolean): Int {
+        for (i in index + 1 until size) if (predicate(this[i])) return i
+        return -1
+    }
+
     fun isGgufEngineModel(engineModelName: String): Boolean =
         engineModelName.lowercase().endsWith(".gguf")
 

@@ -121,6 +121,26 @@ android {
         externalNativeBuild {
             cmake {
                 arguments.add("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+                // AGP は CMake の全 SHARED/MODULE を ninja に渡す。EXCLUDE_FROM_ALL
+                // では止まらず、NDK clang が armv9.2 repack.cpp でクラッシュする。
+                // armv8.6_1 (dotprod+i8mm) を上限にする。
+                targets.addAll(
+                    listOf(
+                        "llama_bridge",
+                        "llama",
+                        "llama-common",
+                        "mtmd",
+                        "ggml",
+                        "ggml-base",
+                        "ggml-cpu-android_armv8.0_1",
+                        "ggml-cpu-android_armv8.2_1",
+                        "ggml-cpu-android_armv8.2_2",
+                        "ggml-cpu-android_armv8.6_1",
+                        "ggml-opencl",
+                        "ggml-vulkan",
+                        "cllayerinfo",
+                    )
+                )
             }
         }
 
@@ -223,6 +243,7 @@ fun org.gradle.api.tasks.Copy.flattenGgmlBackends() {
     into(ggmlJniOutputDir.dir("arm64-v8a"))
     from(fileTree(projectDir.resolve(".cxx")) {
         include("**/nezumi-ggml-backends/libggml-*.so")
+        exclude("**/libggml-cpu-android_armv9*.so")
     })
     eachFile {
         path = name
