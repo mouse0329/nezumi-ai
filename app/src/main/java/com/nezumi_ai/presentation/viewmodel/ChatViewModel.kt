@@ -2342,7 +2342,8 @@ class ChatViewModel(
         val parsed = imageToolInvoker.parseGenerateImageArgs(
             toolCall.arguments,
             defaultSteps = PreferencesHelper.getSdSteps(appContext),
-            defaultCfg = PreferencesHelper.getSdCfg(appContext)
+            defaultCfg = PreferencesHelper.getSdCfg(appContext),
+            defaultScheduler = SdScheduler.fromId(PreferencesHelper.getSdScheduler(appContext))
         )
         if (parsed == null) {
             // UI通知：ツール実行開始

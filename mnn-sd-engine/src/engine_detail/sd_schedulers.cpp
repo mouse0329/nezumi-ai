@@ -777,6 +777,11 @@ namespace mnn_sd_detail
             for (size_t i = 0; i < N; ++i)
                 blended[i] = (ets[last][i] + ets[prev][i]) * 0.5f;
         }
+        else if (ets_sz == 1)
+        {
+            // img2img で step_index>=2 から始めた直後: 履歴が無いので 1 次近似。
+            blended = mo;
+        }
         else if (ets_sz == 2)
         {
             for (size_t i = 0; i < N; ++i)

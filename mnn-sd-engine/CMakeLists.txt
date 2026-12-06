@@ -4,6 +4,10 @@ project(mnn_sd_engine LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 option(MNN_SD_BUILD_SHARED "Build shared library" ON)
 option(MNN_SD_BUILD_PROBE_CLI "Build mnn_sd_probe host CLI" ON)
 option(MNN_SD_BUILD_HTTP_SERVER "Build optional HTTP adapter" OFF)
@@ -142,9 +146,6 @@ if(MNN_SD_BUILD_PROBE_CLI AND NOT ANDROID)
     # 生成結果 (.ppm / stb_image_write.h があれば .png) を確認できる。
     add_executable(mnn_sd_generate_cli tools/mnn_sd_generate_cli.cpp)
     target_link_libraries(mnn_sd_generate_cli PRIVATE mnn_sd_engine)
-    if(MSVC)
-        target_compile_options(mnn_sd_generate_cli PRIVATE /utf-8)
-    endif()
 endif()
 
 # --- Android JNI ---

@@ -1017,9 +1017,12 @@ class MiniAppRpcDispatcher(
             throw MiniAppException("ENGINE_INIT_FAILED", "画像生成エンジンの初期化に失敗しました: ${e.message}", cause = e)
         }
 
-        val scheduler = SdScheduler.entries.firstOrNull {
-            it.id.equals(params.optString("scheduler", ""), ignoreCase = true)
-        } ?: SdScheduler.DEFAULT
+        val schedulerArg = params.optString("scheduler", "").takeIf { it.isNotBlank() }
+        val scheduler = if (schedulerArg == null) {
+            SdScheduler.fromId(PreferencesHelper.getSdScheduler(context))
+        } else {
+            SdScheduler.fromId(schedulerArg)
+        }
 
         dream.clearLastSafetyVerdict()
         val bitmap: Bitmap? = dream.generateImage(

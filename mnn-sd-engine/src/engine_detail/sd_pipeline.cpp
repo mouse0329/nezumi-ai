@@ -9,6 +9,7 @@
 #include "mnn_sd/model_config.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -406,6 +407,7 @@ extern "C"
             }
 
             net->resizeSession(sess);
+            persist_opencl_cache(net, sess, effective_backend);
             clip_input = find_clip_input(net, sess, label);
             if (eos_input)
             {
@@ -756,6 +758,7 @@ extern "C"
 
             enc_net->resizeTensor(enc_in, {1, 3, height, width});
             enc_net->resizeSession(engine->vae_encoder_session);
+            persist_opencl_cache(enc_net, engine->vae_encoder_session, enc_backend);
             enc_in = enc_net->getSessionInput(engine->vae_encoder_session, chosen_in);
 
             // (c) init_image (row-major RGB, 0..255) → float32 CHW, range [-1,1]
@@ -843,7 +846,7 @@ extern "C"
             }
 
             // (f) latent_init = (mean + std * eps) * 0.18215
-            constexpr float kSdScale = 0.18215f;
+            const float kSdScale = is_sdxl ? 0.13025f : 0.18215f;
             init_latent.resize(latent_size);
             std::mt19937 rng_enc(
                 params->seed < 0
@@ -1031,6 +1034,10 @@ extern "C"
         if (is_img2img && (int)init_latent.size() == latent_size &&
             !timesteps.empty())
         {
+            // PLMS の index1 は index0 の bootstrap 2 回目 (pndm_step が timesteps[0] に
+            //   差し替える) なので、ここから始めるとノイズ量とステップが噛み合わない。
+            if (active_scheduler == ActiveScheduler::PLMS && t_start_index == 1)
+                t_start_index = 0;
             int idx = std::min(t_start_index, (int)timesteps.size() - 1);
             int t_at_start = timesteps[idx];
             if (t_at_start < 0)
@@ -1052,16 +1059,16 @@ extern "C"
             }
             PROBE_LOG("img2img: add_noise applied t_at_start=%d a=%.4f sa=%.4f sb=%.4f",
                       t_at_start, a, sa, sb);
-            // sigma 系スケジューラ (EULER_A) ではさらに sigmas[t_start_index] で
-            //   スケールするとよい (Diffusers img2img 相当)。他のスケジューラは VP
-            //   スケールのまま使うので何もしない。
-            if (active_scheduler == ActiveScheduler::EULER_A &&
-                (int)sigmas.size() > idx && sigmas[idx] > 1.0f)
+            // EULER_A の solver 状態は k-diffusion (x_k = x_vp * sqrt(sigma^2 + 1))。
+            //   ループ側の scale_k_to_vp の逆変換と揃える。sigma<=1 でも常に必要
+            //   (低 strength ほど sigma が小さい)。
+            if (active_scheduler == ActiveScheduler::EULER_A && (int)sigmas.size() > idx)
             {
-                const float s0 = sigmas[idx];
+                const float s = sigmas[idx];
+                const float k = std::sqrt(s * s + 1.0f);
                 for (auto &v : latent)
-                    v *= s0;
-                PROBE_LOG("img2img: init_noise_sigma (EULER_A) applied sigmas[%d]=%.4f", idx, s0);
+                    v *= k;
+                PROBE_LOG("img2img: EULER_A k-diffusion scale sqrt(sigma^2+1)=%.4f (sigmas[%d]=%.4f)", k, idx, s);
             }
         }
         if (!sigmas.empty())
@@ -1184,6 +1191,7 @@ extern "C"
         }
 
         unet_net->resizeSession(engine->unet_session);
+        persist_opencl_cache(unet_net, engine->unet_session, effective_backend);
         // Bug fix #4 revert (2026-08 高速化ミニマルセット / 診断訂正):
         //   これまで "resizeSession 直後の releaseModel() が OpenCL 低メモリ
         //   UNet の重みアップロードを破壊する" と記録して、最初の runSession
@@ -1342,6 +1350,8 @@ extern "C"
             return MNN_SD_ERR_INTERNAL;
         }
 
+        double unet_run_ms = 0.0;
+        int unet_run_count = 0;
         auto run_unet_once = [&](const float *emb_ptr, const float *pooled_ptr, int ts,
                                  const float *sample_ptr,
                                  std::vector<float> &out_pred,
@@ -1369,10 +1379,20 @@ extern "C"
                 u_text_embeds->copyFromHostTensor(host_p.get());
             }
 
+            const auto t_run0 = std::chrono::steady_clock::now();
             unet_net->runSession(engine->unet_session);
 
             // 出力: 常駐 host_out ミラーに引き取る。
             out_t_probe->copyToHostTensor(host_out.get());
+            unet_run_ms += std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - t_run0)
+                               .count();
+            ++unet_run_count;
+            if (unet_run_count == 1)
+            {
+                // 初回実行で追加されたチューニング結果も保存する (以降は no-op)。
+                persist_opencl_cache(unet_net, engine->unet_session, effective_backend);
+            }
             std::memcpy(out_pred.data(), host_out->host<float>(), latent_bytes);
 
             // Diagnostic: dump the first few raw values on step 0 so they can
@@ -1550,7 +1570,14 @@ extern "C"
             if (on_progress)
             {
                 int visible_step;
-                if (active_scheduler == ActiveScheduler::PLMS)
+                int visible_total = steps;
+                if (is_img2img)
+                {
+                    // 実行する step だけで 1..N と進捗を出す (途中開始で 15/20 から始まらないように)
+                    visible_total = std::max(1, num_solver_iters - denoise_start);
+                    visible_step = i - denoise_start + 1;
+                }
+                else if (active_scheduler == ActiveScheduler::PLMS)
                 {
                     if (i <= 1)
                         visible_step = 1;
@@ -1561,11 +1588,18 @@ extern "C"
                 {
                     visible_step = i + 1;
                 }
-                if (visible_step > steps)
-                    visible_step = steps;
-                MnnSdProgress p{visible_step, steps, 0.0f};
+                if (visible_step > visible_total)
+                    visible_step = visible_total;
+                MnnSdProgress p{visible_step, visible_total, 0.0f};
                 on_progress(&p, progress_user_data);
             }
+        }
+
+        if (unet_run_count > 0)
+        {
+            PROBE_LOG("UNet perf: %d runs, avg %.1f ms/run (run+readback, backend=%d)",
+                      unet_run_count, unet_run_ms / unet_run_count,
+                      static_cast<int>(effective_backend));
         }
 
         // Free UNet before VAE (~860 MB back to the OS on CuteYukiMix).
@@ -1749,35 +1783,18 @@ extern "C"
         trim_heap_to_os();
 
         // image_f: [1, 3, H, W] NCHW, range ~[-1, 1] -> clamp to [0,1] -> uint8 RGB
-        //
-        // Improvement (小さい画像で目立つ細かい粒状ノイズ / 量子化バンディング):
-        //   VAE 出力は float のまま滑らかだが、最後に uint8 へ 1/255 刻みで
-        //   量子化する際、なだらかなグラデーション (空・肌・壁) で ±1 LSB の
-        //   段差が規則的な縞/粒子として現れ、256x256 級の小さい画像では
-        //   1 ピクセルあたりの視覚重みが大きいため特に目立つ。
-        //   4x4 Bayer の ordered dithering で量子化誤差を空間的に散らし、
-        //   バンディングと粒状感を知覚的に打ち消す。誤差は ±1 LSB 以内で
-        //   色味やディテールは変わらない (sd-webui / 各種画像パイプラインと
-        //   同じ手法)。VAE デコード結果そのものは一切触らない。
         const int pixels = width * height;
         uint8_t *rgb = new uint8_t[pixels * 3];
-        static const int kBayer4x4[4][4] = {
-            {0, 8, 2, 10},
-            {12, 4, 14, 6},
-            {3, 11, 1, 9},
-            {15, 7, 13, 5},
-        };
         for (int y = 0; y < height; ++y)
         {
             for (int x = 0; x < width; ++x)
             {
                 const int p = y * width + x;
-                const float dither = ((float)kBayer4x4[y & 3][x & 3] + 0.5f) / 16.0f - 0.5f; // [-0.5, 0.5)
                 for (int c = 0; c < 3; ++c)
                 {
                     float v = image_f[c * pixels + p] * 0.5f + 0.5f;
                     v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
-                    rgb[p * 3 + c] = (uint8_t)(v * 255.0f + 0.5f + dither);
+                    rgb[p * 3 + c] = (uint8_t)(v * 255.0f + 0.5f);
                 }
             }
         }

@@ -58,7 +58,8 @@ class ImageToolInvoker(
     fun parseGenerateImageArgs(
         arguments: Map<String, Any?>,
         defaultSteps: Int,
-        defaultCfg: Float
+        defaultCfg: Float,
+        defaultScheduler: SdScheduler = SdScheduler.DEFAULT
     ): GenerateImageArgs? {
         val prompt = arguments["prompt"]?.toString()?.trim().orEmpty()
         if (prompt.isEmpty()) return null
@@ -78,7 +79,8 @@ class ImageToolInvoker(
             ?: (arguments["cfg_scale"] as? Number)?.toFloat()
             ?: defaultCfg
         val seed = (arguments["seed"] as? Number)?.toLong() ?: -1L
-        val scheduler = SdScheduler.fromId(arguments["scheduler"] as? String)
+        val schedulerArg = (arguments["scheduler"] as? String)?.takeIf { it.isNotBlank() }
+        val scheduler = if (schedulerArg == null) defaultScheduler else SdScheduler.fromId(schedulerArg)
 
         return GenerateImageArgs(
             prompt = prompt,

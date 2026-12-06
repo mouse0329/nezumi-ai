@@ -86,7 +86,14 @@ enum class SdScheduler(
                 "lcm" -> LCM
                 "eulera", "euler_a", "eulerancestral" -> EULER_A
                 "unipc" -> UNIPC
-                else -> DEFAULT
+                // displayName ("Euler a (Ancestral)" / "LCM (高速・低steps)") が渡されても取りこぼさない
+                else -> when {
+                    normalized.startsWith("eulera") -> EULER_A
+                    normalized.startsWith("lcm") -> LCM
+                    normalized.startsWith("dpm++2mkarras") || normalized.startsWith("dpmpp2mkarras") -> DPM_PLUS_PLUS_2M_KARRAS
+                    normalized.startsWith("dpm++2m") || normalized.startsWith("dpmpp2m") -> DPM_PLUS_PLUS_2M
+                    else -> DEFAULT
+                }
             }
         }
 

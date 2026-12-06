@@ -17,7 +17,7 @@ namespace mnn_sd_detail
     ScheduleBundle::ScheduleBundle(MnnSdBackend backend, SdModelKind kind, bool low_memory_unet)
     {
         backend_config.power = MNN::BackendConfig::Power_High;
-        if (backend == MNN_SD_BACKEND_OPENCL && kind == SdModelKind::UNET)
+        if (backend == MNN_SD_BACKEND_OPENCL)
         {
             schedule.type = MNN_FORWARD_OPENCL;
             // Bug fix #8 revert (2026-07): 全モデル TUNING_FAST に戻す。
@@ -34,26 +34,6 @@ namespace mnn_sd_detail
                 backend_config.memory = low_memory_unet
                                             ? MNN::BackendConfig::Memory_Low
                                             : MNN::BackendConfig::Memory_Normal;
-                break;
-            case SdModelKind::CLIP:
-            case SdModelKind::CLIP2:
-            default:
-                backend_config.precision = MNN::BackendConfig::Precision_Normal;
-                backend_config.memory = MNN::BackendConfig::Memory_Normal;
-                break;
-            }
-        }
-        else if (backend == MNN_SD_BACKEND_OPENCL)
-        {
-            // CLIP/VAE on OpenCL: still use OpenCL forward.
-            schedule.type = MNN_FORWARD_OPENCL;
-            schedule.mode = MNN_GPU_MEMORY_BUFFER | MNN_GPU_TUNING_FAST;
-            switch (kind)
-            {
-            case SdModelKind::VAE:
-            case SdModelKind::VAE_ENCODER:
-                backend_config.precision = MNN::BackendConfig::Precision_High;
-                backend_config.memory = MNN::BackendConfig::Memory_Normal;
                 break;
             case SdModelKind::CLIP:
             case SdModelKind::CLIP2:
@@ -157,6 +137,11 @@ namespace mnn_sd_detail
         {
             cache_file = cache_file_for(model_path, kind, width);
             interpreter->setCacheFile(cache_file.c_str());
+            // createSession での初回 resize (モデル既定シェイプ) は、直後に呼び出し側が
+            // 実際の解像度で resizeSession し直すため、GPU のチューニング・バッファ確保が
+            // 丸ごと無駄になる。ここでは resize を遅延し、実シェイプでの 1 回に集約する。
+            // 呼び出し側は必ず resizeTensor + resizeSession を行うこと。
+            interpreter->setSessionMode(MNN::Interpreter::Session_Resize_Defer);
         }
 
         ScheduleBundle bundle(backend, kind, low_memory_unet);
@@ -171,11 +156,17 @@ namespace mnn_sd_detail
             return MNN_SD_ERR_BACKEND_INIT_FAILED;
         }
 
-        if (backend == MNN_SD_BACKEND_OPENCL && !cache_file.empty())
+        return MNN_SD_OK;
+    }
+
+    void persist_opencl_cache(MNN::Interpreter *interpreter, MNN::Session *session, MnnSdBackend backend)
+    {
+        // MNN は "最後の resizeSession の後" に呼ぶことを要求する。実シェイプで
+        // チューニングした結果をここで保存しないと、次回生成でも再チューニングになる。
+        if (backend == MNN_SD_BACKEND_OPENCL && interpreter && session)
         {
             interpreter->updateCacheFile(session);
         }
-        return MNN_SD_OK;
     }
 
 } // namespace mnn_sd_detail

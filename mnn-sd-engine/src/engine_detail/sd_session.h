@@ -61,6 +61,10 @@ namespace mnn_sd_detail
         MnnSdErrorInfo *out_error,
         int width = 0);
 
+    // OpenCL セッションは Session_Resize_Defer で作られる。呼び出し側は
+    // resizeTensor + resizeSession の後に本関数でチューニングキャッシュを保存する。
+    void persist_opencl_cache(MNN::Interpreter *interpreter, MNN::Session *session, MnnSdBackend backend);
+
 #endif // MNN_SD_HAS_MNN
 
 } // namespace mnn_sd_detail
