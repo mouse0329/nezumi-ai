@@ -341,6 +341,9 @@ if(EXISTS ${LLAMA_CPP_UPSTREAM_DIR}/CMakeLists.txt)
 
     set(_nezumi_cpu_variants)
     if(ANDROID_ABI STREQUAL "arm64-v8a")
+        # android_armv8.0_1 は ARMv8-A ベースライン（dotprod/i8mm/FP16 無し）向け。
+        # これを落とすと古い SoC で最適化カーネルが無く、または高い -march の
+        # バリアントしか無い場合に SIGILL の原因になる。必ず含める。
         list(APPEND _nezumi_cpu_variants
             android_armv8.0_1
             android_armv8.2_1

@@ -1762,6 +1762,7 @@ class SettingsComposeFragment : Fragment() {
                     1 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         InferenceParamsCard(settingsSearchJumpState)
                         GgufLlamaCppSettingsCard(settingsSearchJumpState)
+                        LocalApiServerCard()
                         LiteRtSettingsCard(settingsSearchJumpState)
                     }
                     2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

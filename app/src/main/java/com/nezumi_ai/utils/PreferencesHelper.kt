@@ -65,6 +65,15 @@ object PreferencesHelper {
     private const val MIN_MODEL_LOAD_TIMEOUT_MS = 5_000
     private const val MAX_MODEL_LOAD_TIMEOUT_MS = 300_000
 
+    // Local OpenAI / llama.cpp compatible HTTP API server
+    private const val KEY_LOCAL_API_SERVER_ENABLED = "local_api_server_enabled"
+    private const val KEY_LOCAL_API_SERVER_PORT = "local_api_server_port"
+    private const val KEY_LOCAL_API_SERVER_API_KEY = "local_api_server_api_key"
+    private const val KEY_LOCAL_API_SERVER_BIND = "local_api_server_bind"
+    const val LOCAL_API_BIND_LOOPBACK = "127.0.0.1"
+    const val LOCAL_API_BIND_ALL = "0.0.0.0"
+    const val DEFAULT_LOCAL_API_PORT = 8080
+
     const val THEME_SYSTEM = "SYSTEM"
     const val THEME_LIGHT = "LIGHT"
     const val THEME_DARK = "DARK"
@@ -631,6 +640,61 @@ object PreferencesHelper {
     fun setGenerationStallTimeoutMs(context: Context, valueMs: Int) {
         getSharedPreferences(context).edit()
             .putInt(KEY_GENERATION_STALL_TIMEOUT_MS, valueMs.coerceIn(30_000, 900_000))
+            .apply()
+    }
+
+    /** ローカル OpenAI / llama.cpp 互換 API サーバーを有効にするか。既定はオフ。 */
+    fun isLocalApiServerEnabled(context: Context): Boolean =
+        getSharedPreferences(context).getBoolean(KEY_LOCAL_API_SERVER_ENABLED, false)
+
+    fun setLocalApiServerEnabled(context: Context, enabled: Boolean) {
+        getSharedPreferences(context).edit().putBoolean(KEY_LOCAL_API_SERVER_ENABLED, enabled).apply()
+    }
+
+    /** リッスンポート。1024–65535。既定 8080。 */
+    fun getLocalApiServerPort(context: Context): Int =
+        getSharedPreferences(context).getInt(KEY_LOCAL_API_SERVER_PORT, DEFAULT_LOCAL_API_PORT)
+            .coerceIn(1024, 65535)
+
+    fun setLocalApiServerPort(context: Context, port: Int) {
+        getSharedPreferences(context).edit()
+            .putInt(KEY_LOCAL_API_SERVER_PORT, port.coerceIn(1024, 65535))
+            .apply()
+    }
+
+    /**
+     * API キー。空文字なら認証なし（誰でもアクセス可）。
+     * 非空なら Authorization: Bearer <key> または x-api-key ヘッダを要求する。
+     */
+    fun getLocalApiServerApiKey(context: Context): String =
+        getSharedPreferences(context).getString(KEY_LOCAL_API_SERVER_API_KEY, "") ?: ""
+
+    fun setLocalApiServerApiKey(context: Context, key: String) {
+        getSharedPreferences(context).edit()
+            .putString(KEY_LOCAL_API_SERVER_API_KEY, key.trim())
+            .apply()
+    }
+
+    /**
+     * バインド先。`127.0.0.1`（端末内のみ）または `0.0.0.0`（LAN 公開）。
+     * 既定はループバック。
+     */
+    fun getLocalApiServerBind(context: Context): String {
+        val raw = getSharedPreferences(context).getString(KEY_LOCAL_API_SERVER_BIND, LOCAL_API_BIND_LOOPBACK)
+            ?: LOCAL_API_BIND_LOOPBACK
+        return when (raw) {
+            LOCAL_API_BIND_ALL -> LOCAL_API_BIND_ALL
+            else -> LOCAL_API_BIND_LOOPBACK
+        }
+    }
+
+    fun setLocalApiServerBind(context: Context, bind: String) {
+        val normalized = when (bind.trim()) {
+            LOCAL_API_BIND_ALL -> LOCAL_API_BIND_ALL
+            else -> LOCAL_API_BIND_LOOPBACK
+        }
+        getSharedPreferences(context).edit()
+            .putString(KEY_LOCAL_API_SERVER_BIND, normalized)
             .apply()
     }
 }

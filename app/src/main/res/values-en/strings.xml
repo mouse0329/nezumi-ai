@@ -1758,8 +1758,8 @@ When you attach and send it, the contents are automatically converted to Markdow
     <string name="attachment_already_added">This file has already been added</string>
 
     <!-- CPU compatibility warning dialog -->
-    <string name="cpu_compat_warning_title">CPU compatibility warning</string>
-    <string name="cpu_compat_warning_continue">Continue</string>
+    <string name="cpu_compat_warning_title">CPU compatibility notice</string>
+    <string name="cpu_compat_warning_continue">Continue anyway</string>
 
     <!-- File picker -->
     <string name="file_picker_open_failed">Could not open the file picker</string>
@@ -1814,4 +1814,22 @@ When you attach and send it, the contents are automatically converted to Markdow
     <string name="external_link_message">The following URL will be opened in an external app. You will leave Nezumi AI.\n\n%1$s</string>
     <string name="external_link_open">Open</string>
     <string name="cancel">Cancel</string>
+
+    <!-- Local OpenAI / llama.cpp compatible API server -->
+    <string name="settings_local_api_title">Local API server</string>
+    <string name="settings_local_api_desc">Expose OpenAI / llama.cpp-server compatible text APIs and an image generation API (/v1/images/generations) on this device. When enabled, a notification is shown and the server listens on the configured port.</string>
+    <string name="settings_local_api_enable">Enable API server</string>
+    <string name="settings_local_api_port">Port</string>
+    <string name="settings_local_api_port_hint">1024–65535 (default 8080)</string>
+    <string name="settings_local_api_key">API key</string>
+    <string name="settings_local_api_key_hint">Leave empty for no auth. When set, Authorization: Bearer or x-api-key is required.</string>
+    <string name="settings_local_api_bind">Bind address</string>
+    <string name="settings_local_api_bind_loopback">127.0.0.1 (this device only)</string>
+    <string name="settings_local_api_bind_all">0.0.0.0 (LAN access)</string>
+    <string name="settings_local_api_endpoint_hint">Example: http://%1$s:%2$d/v1/chat/completions</string>
+    <string name="local_api_server_notification_channel">Local API server</string>
+    <string name="local_api_server_notification_channel_desc">Notification while the OpenAI-compatible API is running</string>
+    <string name="local_api_server_notification_title">Local API server running</string>
+    <string name="local_api_server_notification_text">Listening on %1$s:%2$d</string>
+
 </resources>

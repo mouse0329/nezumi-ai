@@ -150,6 +150,9 @@ class MyApplication : Application() {
         
         // CacheManager を初期化（前回ロードしたモデル名の復元）
         CacheManager.initialize(this)
+
+        // ローカル OpenAI / llama.cpp 互換 API サーバー（設定で有効時のみ）
+        com.nezumi_ai.data.inference.localapi.LocalApiServerController.startIfEnabled(this)
         
         // Manual WorkManager initialization to avoid default initialization
         if (!WorkManager.isInitialized()) {

@@ -1467,3 +1467,151 @@ internal fun SettingsComposeFragment.ImageGenSettingsCard(settingsSearchJumpStat
         }
     }
 }
+
+@Composable
+internal fun SettingsComposeFragment.LocalApiServerCard() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var enabled by remember {
+        mutableStateOf(com.nezumi_ai.utils.PreferencesHelper.isLocalApiServerEnabled(context))
+    }
+    var portInput by remember {
+        mutableStateOf(
+            com.nezumi_ai.utils.PreferencesHelper.getLocalApiServerPort(context).toString()
+        )
+    }
+    var apiKeyInput by remember {
+        mutableStateOf(com.nezumi_ai.utils.PreferencesHelper.getLocalApiServerApiKey(context))
+    }
+    var bindAll by remember {
+        mutableStateOf(
+            com.nezumi_ai.utils.PreferencesHelper.getLocalApiServerBind(context) ==
+                com.nezumi_ai.utils.PreferencesHelper.LOCAL_API_BIND_ALL
+        )
+    }
+
+    fun applyAndRestart() {
+        val port = portInput.toIntOrNull()?.coerceIn(1024, 65535)
+            ?: com.nezumi_ai.utils.PreferencesHelper.DEFAULT_LOCAL_API_PORT
+        portInput = port.toString()
+        com.nezumi_ai.utils.PreferencesHelper.setLocalApiServerPort(context, port)
+        com.nezumi_ai.utils.PreferencesHelper.setLocalApiServerApiKey(context, apiKeyInput)
+        com.nezumi_ai.utils.PreferencesHelper.setLocalApiServerBind(
+            context,
+            if (bindAll) com.nezumi_ai.utils.PreferencesHelper.LOCAL_API_BIND_ALL
+            else com.nezumi_ai.utils.PreferencesHelper.LOCAL_API_BIND_LOOPBACK
+        )
+        com.nezumi_ai.utils.PreferencesHelper.setLocalApiServerEnabled(context, enabled)
+        com.nezumi_ai.data.inference.localapi.LocalApiServerController.applySettings(context)
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = colorResource(id = R.color.primary_light)
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                text = stringResource(id = R.string.settings_local_api_title),
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = stringResource(id = R.string.settings_local_api_desc),
+                color = colorResource(id = R.color.text_secondary),
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(id = R.string.settings_local_api_enable),
+                    color = colorResource(id = R.color.text_primary),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { checked ->
+                        enabled = checked
+                        applyAndRestart()
+                    },
+                    colors = nezumiSwitchColors()
+                )
+            }
+
+            OutlinedTextField(
+                value = portInput,
+                onValueChange = { raw ->
+                    portInput = raw.filter { it.isDigit() }.take(5)
+                },
+                label = { Text(stringResource(id = R.string.settings_local_api_port)) },
+                supportingText = { Text(stringResource(id = R.string.settings_local_api_port_hint)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+                enabled = enabled
+            )
+
+            OutlinedTextField(
+                value = apiKeyInput,
+                onValueChange = { apiKeyInput = it },
+                label = { Text(stringResource(id = R.string.settings_local_api_key)) },
+                supportingText = { Text(stringResource(id = R.string.settings_local_api_key_hint)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = enabled
+            )
+
+            Text(
+                text = stringResource(id = R.string.settings_local_api_bind),
+                color = colorResource(id = R.color.text_secondary),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !bindAll,
+                    onClick = {
+                        bindAll = false
+                        if (enabled) applyAndRestart()
+                    },
+                    label = { Text(stringResource(id = R.string.settings_local_api_bind_loopback)) },
+                    enabled = enabled
+                )
+                FilterChip(
+                    selected = bindAll,
+                    onClick = {
+                        bindAll = true
+                        if (enabled) applyAndRestart()
+                    },
+                    label = { Text(stringResource(id = R.string.settings_local_api_bind_all)) },
+                    enabled = enabled
+                )
+            }
+
+            val bindHost = if (bindAll) "0.0.0.0" else "127.0.0.1"
+            val port = portInput.toIntOrNull() ?: com.nezumi_ai.utils.PreferencesHelper.DEFAULT_LOCAL_API_PORT
+            Text(
+                text = stringResource(
+                    id = R.string.settings_local_api_endpoint_hint,
+                    bindHost,
+                    port
+                ),
+                color = colorResource(id = R.color.text_secondary),
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            if (enabled) {
+                TextButton(
+                    onClick = { applyAndRestart() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(id = R.string.settings_local_api_title))
+                }
+            }
+        }
+    }
+}

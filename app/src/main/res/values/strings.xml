@@ -1820,8 +1820,8 @@ MarkItDown が各 Office / PDF 形式の読み取りに利用する Python ラ�
     <string name="attachment_already_added">このファイルは既に追加されています</string>
 
     <!-- CPU compatibility warning dialog -->
-    <string name="cpu_compat_warning_title">CPU互換性警告</string>
-    <string name="cpu_compat_warning_continue">続行</string>
+    <string name="cpu_compat_warning_title">CPU互換性の注意</string>
+    <string name="cpu_compat_warning_continue">このまま続行</string>
 
     <!-- File picker -->
     <string name="file_picker_open_failed">ファイル選択を開けませんでした</string>
@@ -1888,4 +1888,22 @@ MarkItDown が各 Office / PDF 形式の読み取りに利用する Python ラ�
     <string name="external_link_message">以下のURLを外部アプリで開きます。Nezumi AIアプリを離れます。\n\n%1$s</string>
     <string name="external_link_open">開く</string>
     <string name="cancel">キャンセル</string>
+
+    <!-- Local OpenAI / llama.cpp compatible API server -->
+    <string name="settings_local_api_title">ローカル API サーバー</string>
+    <string name="settings_local_api_desc">llama.cpp server / OpenAI 互換のテキスト API と、画像生成 API（/v1/images/generations）をこの端末で公開します。有効時は通知が表示され、指定ポートで待ち受けます。</string>
+    <string name="settings_local_api_enable">API サーバーを有効化</string>
+    <string name="settings_local_api_port">ポート</string>
+    <string name="settings_local_api_port_hint">1024〜65535（既定 8080）</string>
+    <string name="settings_local_api_key">API キー</string>
+    <string name="settings_local_api_key_hint">空欄なら認証なし。設定時は Authorization: Bearer または x-api-key が必要です。</string>
+    <string name="settings_local_api_bind">バインド先</string>
+    <string name="settings_local_api_bind_loopback">127.0.0.1（端末内のみ）</string>
+    <string name="settings_local_api_bind_all">0.0.0.0（LAN 公開）</string>
+    <string name="settings_local_api_endpoint_hint">例: http://%1$s:%2$d/v1/chat/completions</string>
+    <string name="local_api_server_notification_channel">ローカル API サーバー</string>
+    <string name="local_api_server_notification_channel_desc">OpenAI 互換 API の稼働通知</string>
+    <string name="local_api_server_notification_title">ローカル API サーバー稼働中</string>
+    <string name="local_api_server_notification_text">%1$s:%2$d で待ち受け中</string>
+
 </resources>

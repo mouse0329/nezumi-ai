@@ -96,6 +96,12 @@
             android:process=":litert"
             android:exported="false" />
 
+        <!-- OpenAI / llama.cpp 互換ローカル HTTP API（設定で有効時に前面通知付きで稼働） -->
+        <service
+            android:name=".data.inference.localapi.LocalApiServerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Downloadable Fonts (Noto Sans JP) - Google Play Services Fonts Provider -->
         <meta-data
             android:name="preloaded_fonts"
