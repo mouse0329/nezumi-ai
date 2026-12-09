@@ -7,6 +7,7 @@ import jp.hiroshiba.voicevoxcore.blocking.OpenJtalk as BlockingOpenJtalk
 import jp.hiroshiba.voicevoxcore.blocking.Synthesizer as BlockingSynthesizer
 import jp.hiroshiba.voicevoxcore.blocking.VoiceModelFile as BlockingVoiceModelFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,19 +22,16 @@ import java.util.zip.GZIPInputStream
 /**
  * VOICEVOX の音声合成マネージャ。
  *
- * 新しい仕様:
- * - 話者 (styleId) の選択だけを UI から受け付ける
- * - 選択された話者を含む .vvm がローカルに無ければ自動でダウンロードして自動初期化する
- * - 既にダウンロード済みならそのまま自動初期化する
- * - 外部ファイル (.vvm) の手動追加はサポートしない (importFromUri のような API は無い)
- * - 手動でモデルファイルを選ぶ UI も削除。カタログ側から styleId で解決する
- * - モデルを削除する API (deleteInstalledModel) は残す
+ * - 複数の .vvm をダウンロード・保持・削除できる
+ * - 話者は検索して選択する
+ * - 合成呼び出し時に必要なモデルをロードし、前回生成終了から10分でアンロードする
+ * - 他の TTS バックエンド（例: Kokoro-ONNX）を後から差し込めるよう、ライフサイクルは遅延ロード＋アイドルアンロードに統一
  */
 class VoicevoxManager(private val context: Context) {
 
     companion object {
         private const val TAG = "VoicevoxManager"
-        const val VVM_BASE_URL = "https://raw.githubusercontent.com/VOICEVOX/voicevox_vvm/main/vvms"
+        const val VVM_BASE_URL = "https://raw.githubusercontent.com/VOICEVOX/voicevox_vvm/0.16.4/vvms"
         private const val DICT_URL = "https://downloads.sourceforge.net/open-jtalk/open_jtalk_dic_utf_8-1.11.tar.gz"
         private const val DICT_DIR_NAME = "open_jtalk_dic_utf_8-1.11"
         // 既定は「ずんだもん / ノーマル」(styleId=3)。これは 0.vvm に含まれる。
@@ -42,6 +40,8 @@ class VoicevoxManager(private val context: Context) {
         private const val PREFS_NAME = "voicevox_settings"
         private const val KEY_STYLE_ID = "selected_style_id"
         private const val KEY_MODEL_FILE_NAME = "selected_model_file_name"
+        private const val MODELS_DIR_NAME = "voicevox_models"
+        private const val IDLE_UNLOAD_MS = 10 * 60 * 1000L // 10 minutes
 
         val modelCatalog: List<VoiceModelCatalogEntry> = buildVoiceModelCatalog()
 
@@ -132,9 +132,13 @@ class VoicevoxManager(private val context: Context) {
     private val _isReady = MutableStateFlow(false)
     val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
 
-    private val modelFile: File by lazy {
-        File(context.filesDir, "voicevox_model.vvm")
+    private val modelsDir: File by lazy {
+        File(context.filesDir, MODELS_DIR_NAME).also { it.mkdirs() }
     }
+
+    /** 現在選択中のモデルファイル（存在しなくてもパスは返す）。 */
+    private val modelFile: File
+        get() = File(modelsDir, getSelectedModelFileName())
 
     private val dictDir: File by lazy {
         File(context.filesDir, DICT_DIR_NAME)
@@ -143,6 +147,9 @@ class VoicevoxManager(private val context: Context) {
     private val prefs by lazy {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
+
+    private var idleUnloadJob: kotlinx.coroutines.Job? = null
+    private val unloadScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default + kotlinx.coroutines.SupervisorJob())
 
     init {
         selectedStyleId = getSavedStyleId()
@@ -166,6 +173,34 @@ class VoicevoxManager(private val context: Context) {
 
     fun isModelFileReady(): Boolean = modelFile.isFile && modelFile.length() > 0L
 
+    /** 指定ファイル名のモデルがインストール済みか。 */
+    fun isModelInstalled(fileName: String): Boolean {
+        val f = File(modelsDir, fileName)
+        return f.isFile && f.length() > 0L
+    }
+
+    /** インストール済み .vvm ファイル名一覧。 */
+    fun listInstalledModelFileNames(): List<String> {
+        return modelsDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".vvm") && it.length() > 0L }
+            ?.map { it.name }
+            ?.sorted()
+            ?: emptyList()
+    }
+
+    /** 指定モデルを削除する。選択中のものなら release する。 */
+    fun deleteModel(fileName: String): Boolean {
+        if (getSelectedModelFileName() == fileName) {
+            releaseInternal()
+        }
+        val f = File(modelsDir, fileName)
+        val ok = if (f.exists()) f.delete() else true
+        if (ok && _installedModelFileName.value == fileName) {
+            _installedModelFileName.value = null
+        }
+        return ok
+    }
+
 
 
     /**
@@ -178,13 +213,13 @@ class VoicevoxManager(private val context: Context) {
             require(downloadedFile.isFile && downloadedFile.length() > 0L) {
                 "ダウンロードファイルが不正です: ${downloadedFile.absolutePath}"
             }
-            if (modelFile.exists()) modelFile.delete()
-            val moved = downloadedFile.renameTo(modelFile)
+            val dest = File(modelsDir, entry.fileName)
+            if (dest.exists()) dest.delete()
+            val moved = downloadedFile.renameTo(dest)
             if (!moved) {
-                downloadedFile.copyTo(modelFile, overwrite = true)
+                downloadedFile.copyTo(dest, overwrite = true)
                 downloadedFile.delete()
             }
-            // styleId を保持しつつモデル名を更新
             val savedStyleId = getSavedStyleId()
             val styleToUse = if (entry.styles.any { it.styleId == savedStyleId }) {
                 savedStyleId
@@ -283,9 +318,13 @@ class VoicevoxManager(private val context: Context) {
                     _isReady.value = true
                     Log.d(TAG, "VOICEVOX initialized successfully")
                     true
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     Log.e(TAG, "Failed to initialize VOICEVOX", e)
                     releaseInternal()
+                    if (e is jp.hiroshiba.voicevoxcore.exceptions.InvalidModelFormatException) {
+                        // コアと形式が合わない .vvm は再ダウンロードできるよう削除する
+                        modelFile.delete()
+                    }
                     false
                 }
             }
@@ -293,10 +332,13 @@ class VoicevoxManager(private val context: Context) {
     }
 
     suspend fun synthesize(text: String): ByteArray? = withContext(Dispatchers.IO) {
-        // synthesizeはmutexを取らずisInitializedだけ見る
+        // 必要ならロードする（呼ばれたときにロード）
         if (!isInitialized) {
-            Log.e(TAG, "Synthesizer not initialized")
-            return@withContext null
+            val loaded = initialize()
+            if (!loaded) {
+                Log.e(TAG, "Synthesizer not initialized and failed to load")
+                return@withContext null
+            }
         }
 
         val currentSynthesizer = synthesizer
@@ -307,26 +349,27 @@ class VoicevoxManager(private val context: Context) {
 
         try {
             val audioQuery = currentSynthesizer.createAudioQuery(text, selectedStyleId)
-            currentSynthesizer.synthesis(audioQuery, selectedStyleId).perform()
+            val result = currentSynthesizer.synthesis(audioQuery, selectedStyleId).perform()
+            // 生成終了後にアイドルアンロードをスケジュール
+            scheduleIdleUnload()
+            result
         } catch (e: Exception) {
             Log.e(TAG, "Failed to synthesize text", e)
             null
         }
     }
 
-    fun release() {
-        releaseInternal()
+    private fun scheduleIdleUnload() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = unloadScope.launch {
+            kotlinx.coroutines.delay(IDLE_UNLOAD_MS)
+            Log.i(TAG, "Idle unload: releasing VOICEVOX after 10 minutes")
+            releaseInternal()
+        }
     }
 
-    /**
-     * 選択中の .vvm を削除する。次回選択時に再ダウンロードが走る。
-     * 呼び出し側は必要に応じて事前に [release] を呼ぶこと。
-     */
-    fun deleteInstalledModel(): Boolean {
+    fun release() {
         releaseInternal()
-        val ok = if (modelFile.exists()) modelFile.delete() else true
-        if (ok) _installedModelFileName.value = null
-        return ok
     }
 
     suspend fun getAvailableStyles(): List<VoiceStyle> = withContext(Dispatchers.IO) {
@@ -378,13 +421,19 @@ class VoicevoxManager(private val context: Context) {
     fun isCurrentSelectionReady(): Boolean {
         val fileName = getSelectedModelFileName()
         val expected = catalogEntryFor(fileName) ?: return false
-        // インストール済みモデル名も揃っている必要がある
-        return modelFile.isFile &&
-            _installedModelFileName.value == expected.fileName &&
-            isValidDictionaryDir(dictDir)
+        return isModelInstalled(expected.fileName) && isValidDictionaryDir(dictDir)
+    }
+
+    /**
+     * 選択中の .vvm を削除する。
+     */
+    fun deleteInstalledModel(): Boolean {
+        return deleteModel(getSelectedModelFileName())
     }
 
     private fun releaseInternal() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
         try {
             voiceModelFile?.close()
         } catch (e: Exception) {

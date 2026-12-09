@@ -1130,25 +1130,37 @@ class ChatFragment : Fragment() {
         thinkingEffort = PreferencesHelper.getThinkingEffort(requireContext())
         viewModel.setChatSessionThinkingEffort(thinkingEffort)
 
-        // デフォルトプリセット「ネズミAI」が指すモデル (Gemma4-2B) が未ダウンロードの
-        // ときだけ、モデル選択モーダルを出す。利用可能なモデルが 1 つも無い場合は
-        // 「モデル管理画面でダウンロードまたはクラウドモデルを追加してください」と案内する。
+        // デフォルトプリセットのモデルが未指定、または指定モデルが未ダウンロードのとき、
+        // ユーザーにモデルを指定してもらう。
+        // 未指定なら一般の「モデルを選択してください」導線を使い、
+        // 特定モデル名が残っていて未ダウンロードの場合だけ従来の案内を出す。
         viewLifecycleOwner.lifecycleScope.launch {
-            val available = withContext(Dispatchers.IO) {
-                presetRepository.isDefaultPresetModelAvailable()
-            }
-            if (!available) {
-                val first = withContext(Dispatchers.IO) {
-                    com.nezumi_ai.data.preset.PresetModelCatalog
-                        .downloadedModels(appContext)
-                        .firstOrNull()
+            val current = withContext(Dispatchers.IO) { presetRepository.getCurrentPreset() }
+            val isDefault = current?.id == com.nezumi_ai.data.repository.PresetRepository.DEFAULT_NEZUMI_AI_ID
+            if (isDefault) {
+                val available = withContext(Dispatchers.IO) {
+                    presetRepository.isDefaultPresetModelAvailable()
                 }
-                showDefaultModelMissingDialog(first?.label)
+                if (!available) {
+                    val unselected = withContext(Dispatchers.IO) {
+                        presetRepository.isPresetModelUnselected(
+                            com.nezumi_ai.data.repository.PresetRepository.DEFAULT_NEZUMI_AI_ID
+                        )
+                    }
+                    if (unselected) {
+                        checkAndShowPresetModelUnselectedDialog()
+                    } else {
+                        val first = withContext(Dispatchers.IO) {
+                            com.nezumi_ai.data.preset.PresetModelCatalog
+                                .downloadedModels(appContext)
+                                .firstOrNull()
+                        }
+                        showDefaultModelMissingDialog(first?.label)
+                    }
+                } else {
+                    checkAndShowPresetModelUnselectedDialog()
+                }
             } else {
-                // バグ修正: モデル削除によって「現在選択中のプリセット」が
-                // モデル未選択状態になっているケースをここでも検知する。
-                // (デフォルトプリセット自体は正常でも、ユーザーが選んだ別プリセットが
-                //  孤児化している場合があるため、isDefaultPresetModelAvailable とは別チェック)
                 checkAndShowPresetModelUnselectedDialog()
             }
         }
@@ -1745,10 +1757,8 @@ class ChatFragment : Fragment() {
         }
 
         viewLifecycleOwner.lifecycleScope.launch {
-            if (com.nezumi_ai.voicevox.VoicevoxFeatureFlag.ENABLED) {
-                viewModel.speakingMessageId.collect { messageId ->
-                    adapter.setSpeakingMessageId(messageId)
-                }
+            viewModel.speakingMessageId.collect { messageId ->
+                adapter.setSpeakingMessageId(messageId)
             }
         }
 

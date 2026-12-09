@@ -17,7 +17,8 @@ import com.nezumi_ai.utils.PreferencesHelper
 
 /**
  * ローカル OpenAI / llama.cpp 互換 HTTP API を前面通知付きで動かすサービス。
- * dataSync 型のフォアグラウンドサービスとして登録する。
+ * specialUse 型のフォアグラウンドサービスとして登録する（dataSync は Android 15+ で
+ * 約 6 時間のタイムアウトがあり、常駐サーバーには不向き）。
  */
 class LocalApiServerService : Service() {
 
@@ -50,6 +51,15 @@ class LocalApiServerService : Service() {
         }
         return START_STICKY
     }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Foreground service timeout (type=$fgsType); stopping")
+        stopServerInternal()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onTimeout(startId: Int) = onTimeout(startId, 0)
 
     override fun onDestroy() {
         stopServerInternal()

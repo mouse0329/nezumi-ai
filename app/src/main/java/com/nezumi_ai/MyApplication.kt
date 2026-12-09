@@ -20,6 +20,7 @@ import com.nezumi_ai.data.inference.cloud.CloudModelSync
 import com.nezumi_ai.data.inference.cloud.refreshAllForContext
 import com.nezumi_ai.data.media.MessageMediaStore
 import com.nezumi_ai.data.repository.PresetRepository
+import com.nezumi_ai.speech.NeuralTtsManager
 import com.nezumi_ai.utils.LocaleHelper
 import com.nezumi_ai.utils.PreferencesHelper
 import com.nezumi_ai.voicevox.VoicevoxManager
@@ -35,6 +36,7 @@ import java.io.File
 class MyApplication : Application() {
     private val applicationScope = CoroutineScope(Dispatchers.Default)
     private lateinit var voicevoxManager: VoicevoxManager
+    private val neuralTtsManagerInstance by lazy { NeuralTtsManager(this) }
 
     // i18n: Application の Context にもロケールを適用しておくと、
     // applicationContext 経由で getString() された場合も選択した言語で
@@ -342,6 +344,7 @@ class MyApplication : Application() {
     }
     
     fun getVoicevoxManager(): VoicevoxManager = voicevoxManager
+    fun getNeuralTtsManager(): NeuralTtsManager = neuralTtsManagerInstance
 
     /**
      * 任意の styleId への切替をアプリ全体に適用する。
@@ -359,10 +362,8 @@ class MyApplication : Application() {
     fun willDownloadForVoicevoxStyle(styleId: Int): Boolean {
         if (!com.nezumi_ai.voicevox.VoicevoxFeatureFlag.ENABLED) return false
         val hostEntry = VoicevoxManager.catalogEntryForStyle(styleId) ?: return false
-        val previousModel = voicevoxManager.getSelectedModelFileName()
-        val sameModel = hostEntry.fileName == previousModel
         val needsDictionary = !voicevoxManager.isDictionaryReady()
-        val needsModel = !voicevoxManager.isModelFileReady() || !sameModel
+        val needsModel = !voicevoxManager.isModelInstalled(hostEntry.fileName)
         return needsModel || needsDictionary
     }
 
@@ -376,7 +377,7 @@ class MyApplication : Application() {
         val previousModel = voicevoxManager.getSelectedModelFileName()
         val sameModel = hostEntry.fileName == previousModel
         val needsDictionary = !voicevoxManager.isDictionaryReady()
-        val needsModel = !voicevoxManager.isModelFileReady() || !sameModel
+        val needsModel = !voicevoxManager.isModelInstalled(hostEntry.fileName)
 
         // 別の .vvm へ切替える場合は setSelectedStyleId 内で releaseInternal() が走るので
         // 先に DL 必要性を確定させる。

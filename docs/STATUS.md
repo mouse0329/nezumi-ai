@@ -58,6 +58,8 @@
 ### 音声
 - [x] VOICEVOX音声読み上げ（標準話者: ずんだもん / ノーマル）
 - [x] 音声モデル・OpenJTalk辞書のダウンロード機構（進捗表示・中止対応）
+- [x] Sherpa-ONNX経由のKokoro / KittenTTS / Piper読み上げとHugging Faceモデル管理（Android）
+- 詳細: [`docs/android_tts.md`](android_tts.md)
 
 ---
 

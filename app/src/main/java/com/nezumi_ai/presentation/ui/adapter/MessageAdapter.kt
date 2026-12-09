@@ -363,8 +363,7 @@ class MessageAdapter(
             ?: PreferencesHelper.isShowTtft(ctx).also { cachedShowTtft = it }
 
         val speakText = bindData.speakText
-        val canSpeak = !message.isStreaming && speakText.isNotBlank() &&
-            com.nezumi_ai.voicevox.VoicevoxFeatureFlag.ENABLED
+        val canSpeak = !message.isStreaming && speakText.isNotBlank()
 
         // ドキュメント作成カードの保存ボタンは、生成終了後 (ストリーミング完了後)
         // にのみ有効にする。生成中に押されても中身が未確定のファイルをコピーしてしまうため。

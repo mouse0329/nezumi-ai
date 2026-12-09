@@ -35,7 +35,9 @@ nezumi-aiは、オンデバイス推論を軸にクラウド推論エンジン�
 | オンデバイスLLM推論 | llama.cpp (JNI, GGUF) / LiteRT-LM (TFLite, NPU対応) |
 | クラウドLLM推論 | Claude API / Gemini API / OpenAI互換API / LM Studio / Ollama |
 | 画像生成 | Nezumi Kiln (MNNベース独自エンジン) |
-| 音声読み上げ | VOICEVOX |
+| 音声読み上げ | VOICEVOX / Sherpa-ONNX (Kokoro / KittenTTS / Piper, Android) |
+
+AndroidのTTSモデル選択・Hugging Face取得・互換性要件は [`android_tts.md`](android_tts.md) を参照。
 
 ### 対応モデル
 

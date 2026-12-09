@@ -546,6 +546,14 @@ class PresetSettingsFragment : Fragment() {
         var modelId by remember {
             mutableStateOf(initialPreset?.modelId.orEmpty())
         }
+        var modelSearchQuery by remember { mutableStateOf("") }
+        val filteredModels = availableModels.filter { option ->
+            val q = modelSearchQuery.trim()
+            if (q.isEmpty()) true
+            else option.label.contains(q, ignoreCase = true) ||
+                option.id.contains(q, ignoreCase = true) ||
+                File(option.id).name.contains(q, ignoreCase = true)
+        }
         // availableModels は IO で非同期取得するため、初回 composition 時点では空。
         // ロード完了後に、未設定 or 選択肢に無い modelId を利用可能モデルへ補正する。
         // GGUF は絶対パスが ID になるため、表記ゆれ（canonical / 末尾スラッシュ等）で
@@ -692,12 +700,28 @@ class PresetSettingsFragment : Fragment() {
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             } else {
-                                availableModels.forEach { option ->
-                                    FilterChip(
-                                        selected = modelId == option.id,
-                                        onClick = { modelId = option.id },
-                                        label = { Text(option.label) }
+                                OutlinedTextField(
+                                    value = modelSearchQuery,
+                                    onValueChange = { modelSearchQuery = it },
+                                    label = { Text("モデルを検索") },
+                                    placeholder = { Text("モデル名やファイル名") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (filteredModels.isEmpty()) {
+                                    Text(
+                                        text = "該当するモデルがありません",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall
                                     )
+                                } else {
+                                    filteredModels.forEach { option ->
+                                        FilterChip(
+                                            selected = modelId == option.id,
+                                            onClick = { modelId = option.id },
+                                            label = { Text(option.label) }
+                                        )
+                                    }
                                 }
                             }
                         }

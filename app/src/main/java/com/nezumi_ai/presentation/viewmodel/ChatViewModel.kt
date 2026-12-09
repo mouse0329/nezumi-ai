@@ -107,6 +107,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.NonCancellable
 import com.nezumi_ai.MyApplication
+import com.nezumi_ai.speech.TtsBackend
+import com.nezumi_ai.speech.TtsPreferences
 import com.nezumi_ai.voicevox.VoicevoxManager
 import com.nezumi_ai.voicevox.VoicevoxStreamingTts
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -168,7 +170,15 @@ class ChatViewModel(
     }
 
     private val voicevoxStreamingTts: VoicevoxStreamingTts by lazy {
-        VoicevoxStreamingTts(voicevoxManager)
+        VoicevoxStreamingTts { text ->
+            when (TtsPreferences.backend(appContext)) {
+                TtsBackend.VOICEVOX -> voicevoxManager.synthesize(text)
+                TtsBackend.KOKORO, TtsBackend.KITTEN, TtsBackend.PIPER ->
+                    (appContext.applicationContext as MyApplication)
+                        .getNeuralTtsManager()
+                        .synthesize(text)
+            }
+        }
     }
 
     // ── ChatViewModel 分割: プラットフォーム抽象と UseCase (Compose Multiplatform 前提) ──
@@ -4585,8 +4595,22 @@ class ChatViewModel(
     internal fun releaseScreenWakeLock() = platformWakeLock.release()
 
     fun synthesizeText(messageId: Long, text: String) {
-        if (!com.nezumi_ai.voicevox.VoicevoxFeatureFlag.ENABLED) {
+        val selectedBackend = TtsPreferences.backend(appContext)
+        if (selectedBackend == TtsBackend.VOICEVOX &&
+            !com.nezumi_ai.voicevox.VoicevoxFeatureFlag.ENABLED
+        ) {
             Log.i(TAG, "synthesizeText: VOICEVOX is disabled. Skipping.")
+            viewModelScope.launch {
+                _uiMessage.emit(appContext.getString(R.string.tts_error, "選択中のVOICEVOXバックエンドは利用できません"))
+            }
+            return
+        }
+        if (selectedBackend != TtsBackend.VOICEVOX &&
+            !(appContext.applicationContext as MyApplication).getNeuralTtsManager().isSelectedModelReady()
+        ) {
+            viewModelScope.launch {
+                _uiMessage.emit(appContext.getString(R.string.tts_error, "選択中のTTSモデルが未インストールか、互換性がありません"))
+            }
             return
         }
         if (_speakingMessageId.value != null) return

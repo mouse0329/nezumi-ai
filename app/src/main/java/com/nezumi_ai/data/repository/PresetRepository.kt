@@ -205,12 +205,14 @@ class PresetRepository(
             }
             updateNezumiAiDefaultTools()  // 既存のデフォルトプリセットのツールを更新
             ensurePlainPresetsForDownloadedModels()
+            clearHardcodedDefaultIfUnavailable()
             deleteLegacyGeneratedDefaults()
             ensureCurrentPresetSelected()
             return
         }
 
         ensurePlainPresetsForDownloadedModels()
+        clearHardcodedDefaultIfUnavailable()
         if (PreferencesHelper.isDefaultPresetDismissed(context)) return
         val defaults = listOf(createNezumiAiDefault())
         dao.insertIgnore(defaults)
@@ -267,6 +269,17 @@ class PresetRepository(
         return true
     }
 
+    /**
+     * 旧実装でデフォルトプリセットにハードコードされていた Gemma4-2B が
+     * 未ダウンロードの場合、modelId を空にしてユーザーに指定してもらう。
+     */
+    private suspend fun clearHardcodedDefaultIfUnavailable() {
+        val preset = dao.getById(DEFAULT_NEZUMI_AI_ID) ?: return
+        if (preset.modelId == "Gemma4-2B" && !PresetModelCatalog.isDownloaded(context, preset.modelId)) {
+            dao.update(preset.copy(modelId = "", updatedAt = System.currentTimeMillis()))
+        }
+    }
+
     private suspend fun ensureCurrentPresetSelected() {
         if (PreferencesHelper.isPresetDetached(context)) {
             clearActiveTools()
@@ -289,11 +302,12 @@ class PresetRepository(
 
     /**
      * デフォルトプリセット「ネズミAI」が指すモデルが利用可能かを返す。
-     * Gemma4-2B 未ダウンロード等で利用不能な場合は false。
-     * ChatFragment はこれを見て、利用不能なときだけモデル選択モーダルを出す。
+     * モデル未指定、または指定モデルが未ダウンロードの場合は false。
+     * ChatFragment はこれを見て、利用不能なときだけモデル選択を促す。
      */
     suspend fun isDefaultPresetModelAvailable(): Boolean {
         val preset = dao.getById(DEFAULT_NEZUMI_AI_ID) ?: return true
+        if (preset.modelId.isBlank()) return false
         return PresetModelCatalog.isDownloaded(context, preset.modelId)
     }
 
@@ -366,7 +380,7 @@ class PresetRepository(
             icon = "",
             // Locale-dependent system prompt (JP for ja resources, EN for en resources).
             systemPrompt = context.getString(R.string.preset_default_nezumi_system_prompt),
-            modelId = "Gemma4-2B",
+            modelId = "",
             // web_search は API キー未設定、flashlight はカメラ権限が必要なため、初期は無効
             enabledTools = encodeToolIds(PresetConstants.defaultInitiallyEnabledToolIds),
             createdAt = now,

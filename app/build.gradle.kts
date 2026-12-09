@@ -1,7 +1,9 @@
 import java.util.Properties
 import java.io.FileInputStream
 import java.io.File
-
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 plugins {
     alias(libs.plugins.android.application)
     id("org.jetbrains.kotlin.plugin.serialization") version "2.3.20"
@@ -332,6 +334,60 @@ kotlin {
     }
 }
 
+// Sherpa の JNI は VERS_1.28.2 版の OrtGetApiBase を要求するが、アプリは Java 用に
+// onnxruntime-android 1.31.1 (VERS_1.31.1) を使うため、同名 libonnxruntime.so を共有すると
+// "cannot locate symbol OrtGetApiBase" で dlopen に失敗する。Sherpa 同梱の ORT を
+// 同じ長さの別 SONAME (libsherpa_ort1.so) に改名し、NEEDED も合わせて両者を共存させる。
+val sherpaAarWithoutBundledOrt by tasks.registering {
+    val inputAar = file("libs/sherpa-onnx-2.0.3.aar")
+    val outputAar = layout.buildDirectory.file("generated/tts/sherpa-onnx-2.0.3-private-ort.aar")
+    inputs.file(inputAar)
+    outputs.file(outputAar)
+    doLast {
+        val oldName = "libonnxruntime.so".toByteArray(Charsets.US_ASCII)
+        val newName = "libsherpa_ort1.so".toByteArray(Charsets.US_ASCII)
+        require(oldName.size == newName.size)
+        fun patch(bytes: ByteArray): ByteArray {
+            val out = bytes.copyOf()
+            var i = 0
+            while (i <= out.size - oldName.size) {
+                var match = true
+                for (j in oldName.indices) {
+                    if (out[i + j] != oldName[j]) { match = false; break }
+                }
+                if (match) {
+                    newName.copyInto(out, i)
+                    i += oldName.size
+                } else {
+                    i++
+                }
+            }
+            return out
+        }
+        val dest = outputAar.get().asFile
+        dest.parentFile.mkdirs()
+        ZipFile(inputAar).use { zip ->
+            ZipOutputStream(dest.outputStream().buffered()).use { zos ->
+                for (entry in zip.entries()) {
+                    val name = entry.name
+                    val isNativeLib = name.startsWith("jni/") && name.endsWith(".so")
+                    val outName = if (isNativeLib && name.endsWith("/libonnxruntime.so")) {
+                        name.removeSuffix("libonnxruntime.so") + "libsherpa_ort1.so"
+                    } else name
+                    zos.putNextEntry(ZipEntry(outName))
+                    if (!entry.isDirectory) {
+                        val data = zip.getInputStream(entry).readBytes()
+                        zos.write(if (isNativeLib) patch(data) else data)
+                    }
+                    zos.closeEntry()
+                }
+            }
+        }
+    }
+}
+val sherpaAarDependency = files(layout.buildDirectory.file("generated/tts/sherpa-onnx-2.0.3-private-ort.aar"))
+    .builtBy(sherpaAarWithoutBundledOrt)
+
 dependencies {
     // KMP 共有モジュール。プロンプト構築・パーサ系の純粋 Kotlin ロジックを
     // commonMain に移設した受け皿 (iOS 化の土台)。
@@ -412,6 +468,8 @@ dependencies {
 
     // VOICEVOX integration
     implementation(files("libs/voicevoxcore-android-0.16.4.aar"))
+    // Sherpa は同梱 ORT 1.28.2 を別名 (libsherpa_ort1.so) で使う。Java 用 ORT 1.31.1 とは共有しない。
+    implementation(sherpaAarDependency)
 
     // ─────────────────────────────────────────────
     // Markdown → Word(.docx) / Excel(.xlsx) 生成用 (Apache POI)

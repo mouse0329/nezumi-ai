@@ -67,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -117,6 +118,7 @@ import com.nezumi_ai.data.inference.HfOAuthManager
 import com.nezumi_ai.data.inference.MemoryObserver
 import com.nezumi_ai.data.memory.MemoryTextEmbedder
 import com.nezumi_ai.data.inference.ModelDownloadWorker
+import com.nezumi_ai.data.inference.TtsModelDownloadWorker
 import com.nezumi_ai.data.inference.ModelFileManager
 import com.nezumi_ai.data.inference.ProjectConfig
 import com.nezumi_ai.data.inference.RecommendedModelCatalog
@@ -128,6 +130,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalUriHandler
 import com.nezumi_ai.data.inference.PromptTemplateStore
 import com.nezumi_ai.utils.GgufMetadataReader
@@ -137,6 +140,7 @@ import com.nezumi_ai.utils.ImportedModelCapabilities
 import com.nezumi_ai.utils.ImportedModelCapabilityStore
 import com.nezumi_ai.voicevox.VoicevoxManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.openid.appauth.AuthorizationException
@@ -156,6 +160,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.nezumi_ai.presentation.ui.theme.createNotoSansJpFontFamily
 import com.nezumi_ai.presentation.ui.theme.nezumiSwitchColors
 import com.nezumi_ai.presentation.ui.theme.createNotoSansJpTypography
+import com.nezumi_ai.speech.InstalledTtsModel
+import com.nezumi_ai.speech.TtsBackend
+import com.nezumi_ai.speech.TtsModelCatalog
+import com.nezumi_ai.speech.TtsModelFamily
+import com.nezumi_ai.speech.TtsModelStore
+import com.nezumi_ai.speech.TtsPreferences
 
 enum class ModelType {
     LLM, IMAGE_GENERATION, TEXT_TO_SPEECH, DOWNLOAD_QUEUE
@@ -262,7 +272,12 @@ open class ModelSettingsFragment : Fragment() {
     private var voicevoxInitializing by mutableStateOf(false)
     private var voicevoxDownloadState by mutableStateOf<VoicevoxDownloadUiState?>(null)
     private var voicevoxStyleMenuExpanded by mutableStateOf(false)
-
+    private var voicevoxSearchQuery by mutableStateOf("")
+    private var ttsDownloadScreenVisible by mutableStateOf(false)
+    private var ttsDownloadTab by mutableStateOf(0)
+    private var ttsVoiceQuery by mutableStateOf("")
+    private var ttsVoiceShowAll by mutableStateOf(false)
+    private var ttsVoiceRevision by mutableStateOf(0)
     // モデル管理画面の右下 FAB メニュの開閉状態。
     // このメニュに「ローカルインポート（モデル本体 + mmproj 共通）/ クラウドモデル追加 / HF 検索」を集約し、
     // 旧レイアウトにあった LocalModelAddCard / HfModelSearchCard / 専用 mmproj 追加ボタンは廃止した。
@@ -460,6 +475,13 @@ open class ModelSettingsFragment : Fragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             preloadMemoryWarningThresholdPercent = settingsRepository.getPreloadMemoryWarningThresholdPercent()
         }
+        // Deep link から来た HF 検索クエリがあれば、検索画面を開いて即検索する
+        com.nezumi_ai.MainActivity.pendingHfSearchQuery?.let { query ->
+            com.nezumi_ai.MainActivity.pendingHfSearchQuery = null
+            hfSearchQuery = query
+            hfSearchResultsDialogVisible = true
+            view.post { searchHfModels() }
+        }
     }
 
     override fun onResume() {
@@ -498,6 +520,10 @@ open class ModelSettingsFragment : Fragment() {
         CloudModelDialogHost()
         if (hfSearchResultsDialogVisible) {
             HfSearchResultsContent()
+            return
+        }
+        if (ttsDownloadScreenVisible) {
+            TtsDownloadScreen()
             return
         }
         if (imageModelsDialogVisible) {
@@ -744,10 +770,11 @@ open class ModelSettingsFragment : Fragment() {
                     item { DownloadedImageModelsCard() }
                 }
                 ModelType.TEXT_TO_SPEECH -> {
-                    item { VoicevoxCard() }
+                    item { TtsVoiceCard() }
                 }
                 ModelType.DOWNLOAD_QUEUE -> {
                     item { DownloadQueueCard() }
+                    item { TtsDownloadQueueSection() }
                     item { EmbeddingDownloadCard() }
                     // 各カードに通信速度を集約したため、独立した NetworkSpeedCard は削除
  // モデルのアップデート通知は削除（ユーザー要望）
@@ -861,14 +888,12 @@ open class ModelSettingsFragment : Fragment() {
                     onClick = { selectedTab = ModelType.IMAGE_GENERATION },
                     modifier = Modifier.weight(1f)
                 )
-                if (com.nezumi_ai.voicevox.VoicevoxFeatureFlag.ENABLED) {
-                    TabButton(
-                        text = "読み上げ",
-                        selected = selectedTab == ModelType.TEXT_TO_SPEECH,
-                        onClick = { selectedTab = ModelType.TEXT_TO_SPEECH },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                TabButton(
+                    text = "読み上げ",
+                    selected = selectedTab == ModelType.TEXT_TO_SPEECH,
+                    onClick = { selectedTab = ModelType.TEXT_TO_SPEECH },
+                    modifier = Modifier.weight(1f)
+                )
                 TabButton(
                     text = "DL",
                     selected = selectedTab == ModelType.DOWNLOAD_QUEUE,
@@ -1073,6 +1098,497 @@ open class ModelSettingsFragment : Fragment() {
         }
     }
     
+    private fun WorkInfo.ttsRepository(): String? =
+        progress.getString(TtsModelDownloadWorker.KEY_REPOSITORY)
+            ?: outputData.getString(TtsModelDownloadWorker.KEY_REPOSITORY)
+            ?: tags.firstOrNull { it.startsWith(TtsModelDownloadWorker.TAG_REPOSITORY_PREFIX) }
+                ?.removePrefix(TtsModelDownloadWorker.TAG_REPOSITORY_PREFIX)
+
+    private fun WorkInfo.ttsFamilyId(): String? =
+        progress.getString(TtsModelDownloadWorker.KEY_FAMILY)
+            ?: outputData.getString(TtsModelDownloadWorker.KEY_FAMILY)
+            ?: tags.firstOrNull { it.startsWith(TtsModelDownloadWorker.TAG_FAMILY_PREFIX) }
+                ?.removePrefix(TtsModelDownloadWorker.TAG_FAMILY_PREFIX)
+
+    @Composable
+    private fun TtsVoiceCard() {
+        val context = LocalContext.current
+        val app = context.applicationContext as MyApplication
+        val voicevox = app.getVoicevoxManager()
+        var voices by remember { mutableStateOf<List<com.nezumi_ai.speech.TtsVoice>>(emptyList()) }
+        var selectedKey by remember { mutableStateOf("") }
+
+        LaunchedEffect(ttsVoiceRevision) {
+            while (true) {
+                val latest = withContext(Dispatchers.IO) {
+                    com.nezumi_ai.speech.TtsVoiceCatalog.installedVoices(context, voicevox)
+                }
+                if (latest.map { it.key } != voices.map { it.key }) voices = latest
+                selectedKey = com.nezumi_ai.speech.TtsVoiceCatalog.selectedKey(context, voicevox)
+                delay(1200L)
+            }
+        }
+
+        val query = ttsVoiceQuery.trim()
+        val filtered = voices.filter {
+            query.isEmpty() || it.speaker.contains(query, ignoreCase = true) ||
+                it.detail.contains(query, ignoreCase = true) || it.group.contains(query, ignoreCase = true)
+        }
+        val groups = filtered.groupBy { it.group }
+        val expandedGroups = remember { mutableStateListOf<String>() }
+        val current = voices.firstOrNull { it.key == selectedKey }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = colorResource(id = R.color.surface_card))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "読み上げの声",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colorResource(id = R.color.text_primary)
+                )
+                Text(
+                    text = "現在: ${current?.displayName ?: "未選択（ダウンロード済みの声から選んでください）"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colorResource(id = R.color.text_primary)
+                )
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { ttsDownloadScreenVisible = true }
+                ) {
+                    Text("声をダウンロード・管理")
+                }
+                if (voices.isEmpty()) {
+                    Text(
+                        text = "ダウンロード済みの声がありません。上のボタンから追加してください。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorResource(id = R.color.text_secondary)
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = ttsVoiceQuery,
+                        onValueChange = { ttsVoiceQuery = it },
+                        label = { Text("声を検索 (${voices.size}件)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    groups.forEach { (groupName, items) ->
+                        val expanded = query.isNotEmpty() || groupName in expandedGroups
+                        val hasCurrent = items.any { it.key == selectedKey }
+                        TextButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (!expandedGroups.remove(groupName)) expandedGroups.add(groupName)
+                            }
+                        ) {
+                            Text(
+                                text = (if (expanded) "▼ " else "▶ ") + groupName + "（${items.size}）" +
+                                    (if (hasCurrent) " ✓" else ""),
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Start,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (expanded) items.forEach { voice ->
+                            val isCurrent = voice.key == selectedKey
+                            TextButton(
+                                modifier = Modifier.fillMaxWidth().padding(start = 16.dp),
+                                onClick = {
+                                    com.nezumi_ai.speech.TtsVoiceCatalog.select(
+                                        context,
+                                        { styleId ->
+                                            app.selectVoicevoxStyle(styleId)
+                                            refreshVoicevoxState()
+                                        },
+                                        voice
+                                    )
+                                    selectedKey = voice.key
+                                }
+                            ) {
+                                Text(
+                                    text = (if (isCurrent) "✓ " else "") + voice.itemLabel,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textAlign = TextAlign.Start,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun TtsDownloadScreen() {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .background(colorResource(id = R.color.bg_session_list))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = {
+                    ttsDownloadScreenVisible = false
+                    ttsVoiceRevision++
+                }) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_back),
+                        contentDescription = "戻る",
+                        tint = colorResource(id = R.color.text_primary)
+                    )
+                }
+                Text(
+                    text = "声のダウンロード",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colorResource(id = R.color.text_primary),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            androidx.compose.material3.TabRow(selectedTabIndex = ttsDownloadTab) {
+                listOf("VOICEVOX", "sherpa-onnx").forEachIndexed { index, title ->
+                    androidx.compose.material3.Tab(
+                        selected = ttsDownloadTab == index,
+                        onClick = { ttsDownloadTab = index },
+                        text = { Text(title) }
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (ttsDownloadTab == 0 && com.nezumi_ai.voicevox.VoicevoxFeatureFlag.ENABLED) {
+                    VoicevoxCard()
+                } else {
+                    NeuralTtsCard()
+                }
+            }
+        }
+    }
+
+    /** ダウンロードタブ内の音声 (sherpa-onnx / VOICEVOX) 進捗。LLM などと同じ画面で管理する。 */
+    @Composable
+    private fun TtsDownloadQueueSection() {
+        val context = LocalContext.current
+        var works by remember { mutableStateOf<List<WorkInfo>>(emptyList()) }
+        LaunchedEffect(context) {
+            while (true) {
+                works = runCatching {
+                    withContext(Dispatchers.IO) {
+                        WorkManager.getInstance(context)
+                            .getWorkInfosByTag(TtsModelDownloadWorker.TAG).get()
+                    }.filter {
+                        it.state == WorkInfo.State.ENQUEUED ||
+                            it.state == WorkInfo.State.RUNNING ||
+                            it.state == WorkInfo.State.BLOCKED
+                    }
+                }.getOrDefault(emptyList())
+                delay(800L)
+            }
+        }
+        val vv = voicevoxDownloadState?.takeIf { it.isActive }
+        if (works.isEmpty() && vv == null) return
+
+        Text(
+            text = "音声モデル ダウンロード中",
+            style = MaterialTheme.typography.labelSmall,
+            color = colorResource(id = R.color.text_secondary),
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            works.forEach { info ->
+                val downloaded = info.progress.getLong(TtsModelDownloadWorker.KEY_DOWNLOADED_BYTES, 0L)
+                val total = info.progress.getLong(TtsModelDownloadWorker.KEY_TOTAL_BYTES, 0L)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = colorResource(id = R.color.surface_card))
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(info.ttsRepository().orEmpty(), fontWeight = FontWeight.SemiBold)
+                        if (total > 0L) {
+                            LinearProgressIndicator(
+                                progress = { (downloaded.toFloat() / total).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                "${formatBytes(downloaded)} / ${formatBytes(total)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colorResource(id = R.color.text_secondary)
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(onClick = {
+                                WorkManager.getInstance(context).cancelWorkById(info.id)
+                            }) { Text("キャンセル") }
+                        }
+                    }
+                }
+            }
+            vv?.let { progress ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = colorResource(id = R.color.surface_card))
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(progress.label, fontWeight = FontWeight.SemiBold)
+                        if (progress.totalBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { progress.ratio },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        Text(
+                            progress.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorResource(id = R.color.text_secondary)
+                        )
+                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(onClick = {
+                                ModelDownloadWorker.cancelVoicevoxModel(context)
+                                voicevoxDownloadState = null
+                            }) { Text("キャンセル") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun NeuralTtsCard() {
+        val context = LocalContext.current
+        val app = context.applicationContext as MyApplication
+        val coroutineScope = rememberCoroutineScope()
+        var installedModels by remember { mutableStateOf<List<InstalledTtsModel>>(emptyList()) }
+        var activeDownloads by remember { mutableStateOf<List<WorkInfo>>(emptyList()) }
+        var selectedBackend by remember { mutableStateOf(TtsPreferences.backend(context)) }
+        var repositoryInput by remember { mutableStateOf("") }
+        var selectedFamily by remember { mutableStateOf(TtsModelFamily.KOKORO) }
+        var familyMenuExpanded by remember { mutableStateOf(false) }
+        var repositoryError by remember { mutableStateOf<String?>(null) }
+        var statusError by remember { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(context) {
+            while (true) {
+                try {
+                    val workInfos = withContext(Dispatchers.IO) {
+                        WorkManager.getInstance(context)
+                            .getWorkInfosByTag(TtsModelDownloadWorker.TAG)
+                            .get()
+                    }
+                    installedModels = withContext(Dispatchers.IO) {
+                        TtsModelStore.listInstalled(context)
+                    }
+                    selectedBackend = TtsPreferences.backend(context)
+                    activeDownloads = workInfos.filter {
+                        it.state == WorkInfo.State.ENQUEUED ||
+                            it.state == WorkInfo.State.RUNNING ||
+                            it.state == WorkInfo.State.BLOCKED
+                    }
+                    repositoryError = workInfos
+                        .asSequence()
+                        .filter { it.state == WorkInfo.State.FAILED }
+                        .firstOrNull {
+                            it.ttsRepository() == repositoryInput.trim() &&
+                                it.ttsFamilyId() == selectedFamily.id
+                        }
+                        ?.outputData
+                        ?.getString(TtsModelDownloadWorker.KEY_ERROR)
+                    statusError = null
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e("ModelSettings", "Failed to refresh TTS model downloads", e)
+                    statusError = e.message ?: "ダウンロード状態を取得できませんでした"
+                    return@LaunchedEffect
+                }
+                delay(800L)
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = colorResource(id = R.color.surface_card))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Kokoro / KittenTTS / Piper (Sherpa-ONNX)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colorResource(id = R.color.text_primary)
+                )
+                Text(
+                    text = "互換性のあるHugging Faceモデルを取得できます。推奨モデル以外は、選択した音声エンジン用のSherpa-ONNX形式である必要があります。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorResource(id = R.color.text_secondary)
+                )
+
+                Text("推奨モデル", fontWeight = FontWeight.SemiBold)
+                TtsModelCatalog.recommendations.forEach { recommendation ->
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(recommendation.label, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            recommendation.repository,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorResource(id = R.color.text_secondary)
+                        )
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = activeDownloads.none {
+                                it.ttsRepository() == recommendation.repository
+                            },
+                            onClick = {
+                                selectedFamily = recommendation.family
+                                repositoryInput = recommendation.repository
+                                repositoryError = null
+                                val queued = TtsModelDownloadWorker.enqueue(
+                                    context,
+                                    recommendation.family,
+                                    recommendation.repository
+                                )
+                                if (!queued) toast("このモデルはインストール済みか、ダウンロード中です")
+                            }
+                        ) {
+                            Text("ダウンロード")
+                        }
+                    }
+                }
+
+                Divider(color = colorResource(id = R.color.border))
+                Text("Hugging Faceリポジトリを指定", fontWeight = FontWeight.SemiBold)
+                Box {
+                    OutlinedButton(onClick = { familyMenuExpanded = true }) {
+                        Text(selectedFamily.label)
+                    }
+                    DropdownMenu(
+                        expanded = familyMenuExpanded,
+                        onDismissRequest = { familyMenuExpanded = false }
+                    ) {
+                        TtsModelFamily.entries.forEach { family ->
+                            DropdownMenuItem(
+                                text = { Text(family.label) },
+                                onClick = {
+                                    selectedFamily = family
+                                    familyMenuExpanded = false
+                                    repositoryError = null
+                                }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = repositoryInput,
+                    onValueChange = {
+                        repositoryInput = it
+                        repositoryError = null
+                    },
+                    label = { Text("owner/repository") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                repositoryError?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                statusError?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        val repo = repositoryInput.trim()
+                        if (!Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$").matches(repo)) {
+                            repositoryError = "owner/repository形式で入力してください"
+                        } else {
+                            repositoryError = null
+                            if (!TtsModelDownloadWorker.enqueue(context, selectedFamily, repo)) {
+                                toast("このモデルはインストール済みか、ダウンロード中です")
+                            }
+                        }
+                    }
+                ) {
+                    Text("指定したモデルをダウンロード")
+                }
+
+                if (activeDownloads.isNotEmpty()) {
+                    Text(
+                        "ダウンロード中: ${activeDownloads.size}件（進捗は「ダウンロード」タブ）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorResource(id = R.color.primary)
+                    )
+                }
+
+                Divider(color = colorResource(id = R.color.border))
+                Text("インストール済みモデル", fontWeight = FontWeight.SemiBold)
+                if (installedModels.isEmpty()) {
+                    Text("モデルはまだありません", style = MaterialTheme.typography.bodySmall)
+                }
+                installedModels.forEach { model ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "${model.family.label} · ${model.repository}",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    val wasSelected = TtsPreferences.selectedRepository(context) == model.repository
+                                    val deleted = withContext(Dispatchers.IO) {
+                                        app.getNeuralTtsManager().release()
+                                        TtsModelStore.delete(context, model)
+                                    }
+                                    if (deleted) {
+                                        if (wasSelected && selectedBackend != TtsBackend.VOICEVOX) {
+                                            val remaining = TtsModelStore.listInstalled(context)
+                                            if (remaining.isNotEmpty()) {
+                                                TtsPreferences.selectModel(context, remaining.first())
+                                                TtsPreferences.setSpeakerId(context, 0)
+                                            } else if (com.nezumi_ai.voicevox.VoicevoxFeatureFlag.ENABLED) {
+                                                TtsPreferences.setBackend(context, TtsBackend.VOICEVOX)
+                                            }
+                                            selectedBackend = TtsPreferences.backend(context)
+                                        }
+                                        installedModels = TtsModelStore.listInstalled(context)
+                                        ttsVoiceRevision++
+                                        toast("TTSモデルを削除しました")
+                                    } else {
+                                        toast("TTSモデルを削除できませんでした")
+                                    }
+                                }
+                            }
+                        ) {
+                            Text("削除")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Composable
     private fun VoicevoxCard() {
         // VOICEVOX 無効時はセクション全体を非表示にする
@@ -1093,7 +1609,7 @@ open class ModelSettingsFragment : Fragment() {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "VOICEVOX 音声読み上げ",
+                    text = "VOICEVOX 音声読み上げ（検索して複数モデルを管理）",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = colorResource(id = R.color.text_primary)
@@ -1104,129 +1620,75 @@ open class ModelSettingsFragment : Fragment() {
                     color = colorResource(id = R.color.text_secondary)
                 )
 
-                // ── 話者選択（全モデルの話者を平坦化して1つのメニューから選ぶ） ─────────────
-                // 話者を選んだ瞬間に MyApplication.selectVoicevoxStyle() が呼ばれ、
-                //   ・目的の .vvm が未ダウンロードなら自動でダウンロードし、完了後に自動初期化
-                //   ・ダウンロード済みならその場で自動初期化のみ実行
-                // という 1 アクション制御に統合されている。
-                val allStyles = VoicevoxManager.allStyles
-                if (allStyles.isNotEmpty()) {
-                    ExposedDropdownMenuBox(
-                        expanded = voicevoxStyleMenuExpanded,
-                        onExpandedChange = {
-                            if (!busy) voicevoxStyleMenuExpanded = !voicevoxStyleMenuExpanded
-                        }
+                // ── .vvm 単位のダウンロード / 削除（含まれる話者を表示） ─────────────
+                val voicevoxManagerForList = (requireContext().applicationContext as MyApplication)
+                    .getVoicevoxManager()
+                OutlinedTextField(
+                    value = voicevoxSearchQuery,
+                    onValueChange = { voicevoxSearchQuery = it },
+                    label = { Text("話者を検索") },
+                    placeholder = { Text("例: ずんだもん, めたん") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                val q = voicevoxSearchQuery.trim()
+                val entries = VoicevoxManager.modelCatalog.filter { entry ->
+                    q.isEmpty() || entry.styles.any {
+                        it.speakerName.contains(q, ignoreCase = true) ||
+                            it.styleName.contains(q, ignoreCase = true)
+                    }
+                }
+                if (entries.isEmpty()) {
+                    Text(
+                        text = "該当する話者が見つかりません",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorResource(id = R.color.text_secondary)
+                    )
+                }
+                entries.forEach { entry ->
+                    val installed = voicevoxManagerForList.isModelInstalled(entry.fileName)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedTextField(
-                            value = state.selectedStyleLabel,
-                            onValueChange = {},
-                            readOnly = true,
-                            enabled = !busy,
-                            label = { Text("読み上げに使う声") },
-                            trailingIcon = {
-                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = voicevoxStyleMenuExpanded)
-                            },
-                            modifier = Modifier
-                                .menuAnchor()
-                                .fillMaxWidth()
-                        )
-                        ExposedDropdownMenu(
-                            expanded = voicevoxStyleMenuExpanded,
-                            onDismissRequest = { voicevoxStyleMenuExpanded = false }
-                        ) {
-                            allStyles.forEach { style ->
-                                DropdownMenuItem(
-                                    text = { Text(style.detailName) },
-                                    onClick = {
-                                        voicevoxStyleMenuExpanded = false
-                                        val app = requireContext().applicationContext as MyApplication
-                                        if (app.willDownloadForVoicevoxStyle(style.styleId)) {
-                                            // 新規ダウンロードが発生する場合のみ、ライセンス確認を挟む。
-                                            voicevoxLicensePendingStyleId = style.styleId
-                                        } else {
-                                            // ダウンロード不要（既に取得済みの声への切替）はそのまま実行。
-                                            app.selectVoicevoxStyle(style.styleId)
-                                            refreshVoicevoxState()
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // ── 進行ステータス行（自動DL / 初期化中 / 待機） ─────────────
-                // このブロックは常に同じ位置（カード内の同じスロット）に描画することで、
-                // ボタンを押した瞬間に下のボタンの入れ替わり順がパチパチ変わる以前のバグを防ぐ。
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    when {
-                        progress != null && progress.isActive -> {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = progress.label,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colorResource(id = R.color.text_primary)
+                                text = entry.speakerNames.joinToString("・"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
                             )
-                            if (progress.totalBytes > 0L) {
-                                LinearProgressIndicator(
-                                    progress = progress.ratio,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
                             Text(
-                                text = progress.detail,
+                                text = "${entry.category.label} · ${entry.styles.size}スタイル · ${entry.fileName}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colorResource(id = R.color.text_secondary)
                             )
                         }
-                        voicevoxInitializing -> {
-                            Text(
-                                text = "ステップ 2/2: 音声エンジンを初期化しています...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colorResource(id = R.color.text_primary)
-                            )
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            Text(
-                                text = "初回ロードは数十秒かかることがあります",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colorResource(id = R.color.text_secondary)
-                            )
+                        if (installed) {
+                            TextButton(
+                                enabled = !busy,
+                                onClick = {
+                                    val deleted = voicevoxManagerForList.deleteModel(entry.fileName)
+                                    toast(if (deleted) "${entry.fileName} を削除しました" else "削除に失敗しました")
+                                    ttsVoiceRevision++
+                                    refreshVoicevoxState()
+                                }
+                            ) { Text("削除") }
+                        } else {
+                            OutlinedButton(
+                                enabled = !busy,
+                                onClick = { voicevoxLicensePendingStyleId = entry.styles.first().styleId }
+                            ) { Text("ダウンロード") }
                         }
                     }
                 }
 
-                // ── ボタン行（順番は常に固定：中止 → 削除） ─────────────
-                // 以前は「進捗中のときだけ中止ボタンを描く」構造だったため、
-                // 削除ボタンが上に繰り上がり、その位置にあった中止ボタンを押した瞬間に
-                // タップが削除ボタンに乗り移る「ボタン順が変わる」バグが発生していた。
-                // 常に両方描画し、enabled で制御することで座標を固定する。
-                OutlinedButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = progress != null && progress.isActive,
-                    onClick = {
-                        ModelDownloadWorker.cancelVoicevoxModel(requireContext())
-                        voicevoxDownloadState = null
-                        toast("ダウンロードを中止しました")
-                    }
-                ) {
-                    Text("ダウンロードを中止")
-                }
-                OutlinedButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = state.modelExists && !busy,
-                    onClick = {
-                        val app = requireContext().applicationContext as MyApplication
-                        val deleted = app.getVoicevoxManager().deleteInstalledModel()
-                        toast(if (deleted) "音声モデルを削除しました" else "削除に失敗しました")
-                        voicevoxStyleMenuExpanded = false
-                        refreshVoicevoxState()
-                    }
-                ) {
-                    Text("選択中の音声モデルを削除")
+                if (busy) {
+                    Text(
+                        text = if (voicevoxInitializing) "音声エンジンを初期化しています..." else "ダウンロード中（進捗は「ダウンロード」タブ）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorResource(id = R.color.primary)
+                    )
                 }
 
                 // ── クレジット表記 ─────────────────────────────
@@ -3929,7 +4391,6 @@ open class ModelSettingsFragment : Fragment() {
         if (!com.nezumi_ai.voicevox.VoicevoxFeatureFlag.ENABLED) return
         if (!isAdded) return
         val manager = (requireContext().applicationContext as MyApplication).getVoicevoxManager()
-        val model = manager.modelFilePath()
 
         val modelExists: Boolean = manager.isModelFileReady()
         val dictionaryExists: Boolean = manager.isDictionaryReady()
@@ -3937,6 +4398,7 @@ open class ModelSettingsFragment : Fragment() {
         val selectedModelFileName: String = manager.getSelectedModelFileName()
         val entry: VoicevoxManager.VoiceModelCatalogEntry? =
             VoicevoxManager.catalogEntryFor(selectedModelFileName)
+        val installedCount = manager.listInstalledModelFileNames().size
 
         val catalogStyle: VoicevoxManager.VoiceStyle? = VoicevoxManager.modelCatalog
             .flatMap { it.styles }
@@ -3945,9 +4407,9 @@ open class ModelSettingsFragment : Fragment() {
 
         val summary: String = when {
             modelExists && dictionaryExists ->
-                "準備完了 · $selectedModelFileName (${formatBytes(model.length())})"
+                "準備完了 · $selectedModelFileName (${formatBytes(manager.modelFilePath().length())}) · インストール済み $installedCount 件"
             modelExists -> "OpenJTalk辞書を準備しています..."
-            else -> "声を選ぶと自動でダウンロードし初期化します"
+            else -> "話者を検索して選択するとダウンロードし初期化します"
         }
 
         val entryCreditLine: String? = entry?.creditLine
@@ -3969,7 +4431,7 @@ open class ModelSettingsFragment : Fragment() {
             modelExists = modelExists,
             dictionaryExists = dictionaryExists,
             selectedModelFileName = selectedModelFileName,
-            modelPath = model.absolutePath,
+            modelPath = manager.modelFilePath().absolutePath,
             summaryLine = summary,
             selectedStyleLabel = catalogStyle?.detailName ?: "styleId: $savedStyleId",
             creditLine = creditLineText,

@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -59,12 +60,34 @@
         <!-- WorkManager は MyApplication で手動初期化（Binder スレッド負荷軽減） -->
         <service android:name="androidx.work.impl.foreground.SystemForegroundService" android:foregroundServiceType="dataSync" tools:node="merge" />
 
-        <activity android:name=".MainActivity" android:exported="true" android:theme="@style/Theme.Nezumiai">
+        <activity android:name=".MainActivity" android:exported="true" android:theme="@style/Theme.Nezumiai" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- hf.co / huggingface.co のリンクからアプリを開けるようにする -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="hf.co" />
+                <data android:scheme="https" android:host="huggingface.co" />
+                <data android:scheme="https" android:host="www.huggingface.co" />
+            </intent-filter>
+            <!-- カスタムスキーム nezumi://hf/... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nezumi" android:host="hf" />
+            </intent-filter>
         </activity>
+
+        <!-- ORT 1.31 の Android テレメトリ初期化は JNI 未ロードで失敗し、finalizer 例外のログも出すため無効化 -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            tools:node="remove" />
 
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
@@ -100,7 +123,11 @@
         <service
             android:name=".data.inference.localapi.LocalApiServerService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local OpenAI-compatible HTTP API server that stays running while the user has enabled it" />
+        </service>
 
         <!-- Downloadable Fonts (Noto Sans JP) - Google Play Services Fonts Provider -->
         <meta-data

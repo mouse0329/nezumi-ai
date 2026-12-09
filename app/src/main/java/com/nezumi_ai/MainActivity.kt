@@ -108,6 +108,9 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
+        /** Deep link から来た HF 検索クエリ。ModelSettingsFragment が消費する。 */
+        @Volatile
+        var pendingHfSearchQuery: String? = null
     }
 
     // チャット本体は DrawerLayout の content に載せる。
@@ -208,6 +211,8 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
+
+            handleHfDeepLink(intent)
 
             PreferencesHelper.isFirstLaunch(this)
             // DB初期化をIOスレッドで実行してメインスレッドのブロックを防ぐ
@@ -506,6 +511,47 @@ class MainActivity : AppCompatActivity() {
         }, delays[attempt])
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleHfDeepLink(intent)
+    }
+
+    /**
+     * hf.co / huggingface.co / nezumi://hf のリンクから来た場合、
+     * モデル設定の Hugging Face 検索へ直接遷移する。
+     */
+    private fun handleHfDeepLink(intent: Intent?) {
+        val uri = intent?.data ?: return
+        val query = extractHfSearchQuery(uri) ?: return
+        pendingHfSearchQuery = query
+        Log.i(TAG, "HF deep link: query=$query uri=$uri")
+        withNavController { nav ->
+            if (nav.graph.findNode(R.id.modelSettingsFragment) != null) {
+                nav.navigate(R.id.modelSettingsFragment)
+            }
+        }
+    }
+
+    private fun extractHfSearchQuery(uri: Uri): String? {
+        val host = uri.host?.lowercase() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val isHf = (scheme == "https" && (host == "hf.co" || host == "huggingface.co" || host == "www.huggingface.co")) ||
+            (scheme == "nezumi" && host == "hf")
+        if (!isHf) return null
+
+        uri.getQueryParameter("search")?.takeIf { it.isNotBlank() }?.let { return it.trim() }
+        uri.getQueryParameter("q")?.takeIf { it.isNotBlank() }?.let { return it.trim() }
+
+        val segments = uri.pathSegments.filter { it.isNotBlank() }
+        if (segments.isEmpty()) return null
+        val cleaned = if (segments.firstOrNull() == "models") segments.drop(1) else segments
+        return when {
+            cleaned.size >= 2 -> "${cleaned[0]}/${cleaned[1]}"
+            cleaned.isNotEmpty() -> cleaned[0]
+            else -> null
+        }
+    }
 
     private fun showHistorySearchModal() {
         val database = NezumiAiDatabase.getInstance(applicationContext)

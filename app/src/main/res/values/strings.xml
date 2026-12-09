@@ -1203,6 +1203,16 @@ MarkItDown が各 Office / PDF 形式の読み取りに利用する Python ラ�
     <string name="settings_debug_tts_delete_audio">音声を削除</string>
     <string name="settings_debug_tts_result">出力: %1$s（%2$.2f 秒, %3$d Hz）</string>
     <string name="settings_debug_tts_failed">失敗: %1$s</string>
+    <string name="settings_debug_tts_step_model">1. モデル</string>
+    <string name="settings_debug_tts_step_speaker">2. 声色（任意）</string>
+    <string name="settings_debug_tts_step_text">3. 読み上げ</string>
+    <string name="settings_debug_tts_not_downloaded">未ダウンロード（約 0.9 GB・Wi-Fi 推奨）</string>
+    <string name="settings_debug_tts_speaker_clear">解除</string>
+    <string name="settings_debug_tts_speaker_change">変更</string>
+    <string name="settings_debug_tts_need_model">先にモデルをダウンロードしてください</string>
+    <string name="settings_debug_tts_delete_confirm_title">モデルを削除しますか？</string>
+    <string name="settings_debug_tts_delete_confirm_body">再度使うには約 0.9 GB のダウンロードが必要です。</string>
+    <string name="settings_debug_tts_cancel">キャンセル</string>
     <string name="settings_debug_copy_button">コピー</string>
     <string name="settings_debug_export_button">書き出し</string>
     <string name="settings_debug_clear_log_button">ログを消去</string>

@@ -231,7 +231,7 @@ class SettingsComposeFragment : Fragment() {
     internal var ttsDebugDownloadProgress by mutableStateOf<Float?>(null)
     internal var ttsDebugSynthesizing by mutableStateOf(false)
     internal var ttsDebugTextInput by mutableStateOf("こんにちは。ネズミAI の音声合成テストです。")
-    private var ttsDebugSpeakerPath by mutableStateOf<String?>(null)
+    internal var ttsDebugSpeakerPath by mutableStateOf<String?>(null)
     internal var ttsDebugSpeakerName by mutableStateOf<String?>(null)
     internal var ttsDebugOutputPath by mutableStateOf<String?>(null)
     internal var ttsDebugPlaying by mutableStateOf(false)

@@ -25,8 +25,12 @@ import java.nio.ByteOrder
  *   (これまで onComplete が呼ばれない経路があり、UI 側でスピナーが永遠に回っていた)
  */
 class VoicevoxStreamingTts(
-    private val voicevoxManager: VoicevoxManager
+    private val synthesizeChunk: suspend (String) -> ByteArray?
 ) {
+    constructor(voicevoxManager: VoicevoxManager) : this({ text ->
+        voicevoxManager.synthesize(text)
+    })
+
     companion object {
         private const val TAG = "VoicevoxStreamingTts"
     }
@@ -99,7 +103,7 @@ class VoicevoxStreamingTts(
                     onChunkStart?.invoke(chunk)
 
                     val audioData = withContext(Dispatchers.IO) {
-                        voicevoxManager.synthesize(chunk)
+                        synthesizeChunk(chunk)
                     }
 
                     if (audioData == null || audioData.isEmpty()) {
