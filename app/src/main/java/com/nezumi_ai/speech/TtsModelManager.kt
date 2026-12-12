@@ -154,6 +154,19 @@ object TtsPreferences {
             .putInt(KEY_SPEAKER_ID, speakerId.coerceAtLeast(0))
             .apply()
     }
+
+    private const val KEY_SHERPA_STREAMING = "sherpa_streaming_experimental"
+
+    fun sherpaStreamingExperimental(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SHERPA_STREAMING, false)
+
+    fun setSherpaStreamingExperimental(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SHERPA_STREAMING, enabled)
+            .apply()
+    }
 }
 
 object TtsModelStore {
@@ -264,6 +277,64 @@ class NeuralTtsManager(context: Context) {
             scheduleIdleUnload()
             toWav(audio.samples, audio.sampleRate)
         }
+    }
+
+    /**
+     * 試験的: Sherpa-ONNX の generateWithConfigAndCallback でサンプル単位ストリーミング。
+     * Java アダプタ経由でコールバックを渡す。失敗時は false。
+     */
+    suspend fun synthesizeStreaming(
+        text: String,
+        onPcmChunk: (pcm: ByteArray, sampleRate: Int, channels: Int) -> Unit
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (text.isBlank()) return@withContext false
+        mutex.withLock {
+            val model = selectedModel() ?: return@withLock false
+            val tts = synthesizerFor(model)
+            val phonemes = if (model.family == TtsModelFamily.KOKORO && containsJapanese(text)) {
+                val voicevox = (appContext as MyApplication).getVoicevoxManager()
+                if (!voicevox.isDictionaryReady()) return@withLock false
+                val frontend = japaneseFrontend ?: BlockingOpenJtalk(
+                    voicevox.dictionaryDir().absolutePath
+                ).also { japaneseFrontend = it }
+                JapaneseKokoroPhonemes.fromPhrases(frontend.analyze(text))
+                    .takeIf { it.isNotBlank() }
+            } else null
+            val config = GenerationConfig(
+                sid = TtsPreferences.speakerId(appContext),
+                speed = 1.0f,
+                silenceScale = 0.2f,
+                phonemeCodepoints = phonemes?.let { arrayOf(it.codePoints().toArray()) }
+            )
+            var produced = false
+            val sampleRate = try { tts.sampleRate() } catch (_: Exception) { 24000 }
+            val callback = SherpaStreamingCallback { samples ->
+                if (samples.isEmpty()) return@SherpaStreamingCallback true
+                val pcm = floatToPcm16(samples)
+                onPcmChunk(pcm, sampleRate, 1)
+                produced = true
+                true
+            }
+            try {
+                tts.generateWithConfigAndCallback(text, config, callback)
+                scheduleIdleUnload()
+                produced
+            } catch (e: Throwable) {
+                Log.e("NeuralTtsManager", "Experimental streaming failed", e)
+                false
+            }
+        }
+    }
+
+    private fun floatToPcm16(samples: FloatArray): ByteArray {
+        val out = ByteArray(samples.size * 2)
+        var i = 0
+        for (s in samples) {
+            val pcm = (s.coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
+            out[i++] = (pcm.toInt() and 0xff).toByte()
+            out[i++] = ((pcm.toInt() shr 8) and 0xff).toByte()
+        }
+        return out
     }
 
     suspend fun release() {

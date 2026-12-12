@@ -15,21 +15,22 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * VoiceVox 用ストリーミング TTS ヘルパー
+ * VoiceVox / Neural TTS 用ストリーミング TTS ヘルパー
  *
- * 動作モデル (この改修で変更した点):
- * - テキストを句読点で区切って「文単位」で合成するのは従来通り
- * - ただし再生は「全ての文の合成が終わってからまとめて開始する」
- *   これにより、生成に時間がかかった場合の再生ブツ切れや、合成中の音飛びを回避する
+ * 動作モデル:
+ * - VOICEVOX で synthesizeStreaming が渡された場合: createAudioFeature + セグメント render による
+ *   リアルタイム API を使い、約 0.3 秒単位の PCM を生成でき次第 AudioTrack に書き込む
+ * - それ以外: テキストを句読点で区切って文単位合成し、最初の有効チャンクから順次再生する
  * - 例外発生・キャンセル・正常終了、いずれの経路でも必ず onComplete を呼ぶ
- *   (これまで onComplete が呼ばれない経路があり、UI 側でスピナーが永遠に回っていた)
  */
 class VoicevoxStreamingTts(
-    private val synthesizeChunk: suspend (String) -> ByteArray?
+    private val synthesizeChunk: suspend (String) -> ByteArray?,
+    private val synthesizeStreaming: (suspend (String, (ByteArray, Int, Int) -> Unit) -> Boolean)? = null
 ) {
-    constructor(voicevoxManager: VoicevoxManager) : this({ text ->
-        voicevoxManager.synthesize(text)
-    })
+    constructor(voicevoxManager: VoicevoxManager) : this(
+        { text -> voicevoxManager.synthesize(text) },
+        { text, onPcm -> voicevoxManager.synthesizeStreaming(text, onPcmChunk = onPcm) }
+    )
 
     companion object {
         private const val TAG = "VoicevoxStreamingTts"
@@ -92,11 +93,71 @@ class VoicevoxStreamingTts(
                     return@launch
                 }
 
-                // フェーズ1: 全チャンクを順に合成し、PCM だけをバッファに溜める。
-                // 再生はまだ始めない。
-                val pcmChunks = ArrayList<ByteArray>(chunks.size)
+                // VOICEVOX リアルタイム API パス（createAudioFeature + render）
+                // 失敗した場合は文単位 progressive にフォールバックする
+                val streamFn = synthesizeStreaming
+                var usedStreaming = false
+                if (streamFn != null) {
+                    var sampleRate = 24000
+                    var channels = 1
+                    var totalBytes = 0L
+                    val bytesPerSample = 2
+                    var started = false
+
+                    val ok = streamFn(text) { pcm, sr, ch ->
+                        if (!isActive) return@streamFn
+                        if (!started) {
+                            sampleRate = sr
+                            channels = ch
+                            val streamingTrack = createAudioTrack(sampleRate, channels)
+                            track = streamingTrack
+                            audioTrack = streamingTrack
+                            streamingTrack.play()
+                            started = true
+                        } else if (sr != sampleRate || ch != channels) {
+                            Log.w(TAG, "Format mismatch in streaming PCM. Skipping chunk.")
+                            return@streamFn
+                        }
+                        writeAudioTrack(track, pcm)
+                        totalBytes += pcm.size
+                    }
+
+                    if (started) {
+                        usedStreaming = true
+                        if (ok && totalBytes > 0L && isActive) {
+                            val totalFrames = totalBytes / (channels * bytesPerSample)
+                            var lastHead = 0
+                            var stallLoops = 0
+                            while (isActive) {
+                                val head = try {
+                                    track?.playbackHeadPosition ?: break
+                                } catch (_: Exception) {
+                                    break
+                                }
+                                if (head >= totalFrames) break
+                                if (head == lastHead) {
+                                    stallLoops++
+                                    if (stallLoops >= 20) break
+                                } else {
+                                    stallLoops = 0
+                                    lastHead = head
+                                }
+                                kotlinx.coroutines.delay(50)
+                            }
+                        }
+                    }
+                }
+
+                if (usedStreaming) return@launch
+
+                // Progressive streaming (sentence chunks):
+                // 最初の有効チャンクが合成できたらすぐに再生を開始し、
+                // 以降のチャンクは合成でき次第 AudioTrack に書き込む。
                 var sampleRate = 24000
                 var channels = 1
+                var totalBytes = 0L
+                val bytesPerSample = 2
+                var started = false
 
                 for (chunk in chunks) {
                     if (!isActive) return@launch
@@ -113,52 +174,43 @@ class VoicevoxStreamingTts(
 
                     val wavData = parseWav(audioData)
                     if (wavData == null) {
-                        Log.w(TAG, "Invalid WAV data from VoiceVox for chunk: $chunk")
+                        Log.w(TAG, "Invalid WAV data for chunk: $chunk")
                         continue
                     }
 
-                    // 最初に確定した format を使う (全チャンクで同一想定)
-                    if (pcmChunks.isEmpty()) {
+                    if (!started) {
                         sampleRate = wavData.sampleRate
                         channels = wavData.channels
+                        track = createAudioTrack(sampleRate, channels)
+                        audioTrack = track
+                        track.play()
+                        started = true
+                    } else if (wavData.sampleRate != sampleRate || wavData.channels != channels) {
+                        Log.w(TAG, "Format mismatch on chunk (expected ${sampleRate}Hz/${channels}ch). Skipping.")
+                        continue
                     }
-                    pcmChunks.add(wavData.pcmData)
+
+                    writeAudioTrack(track, wavData.pcmData)
+                    totalBytes += wavData.pcmData.size
                 }
 
                 if (!isActive) return@launch
-                if (pcmChunks.isEmpty()) return@launch
-
-                // フェーズ2: まとめて再生する。
-                val bytesPerSample = 2
-                track = createAudioTrack(sampleRate, channels)
-                audioTrack = track
-                track.play()
-
-                var totalBytes = 0L
-                for (data in pcmChunks) {
-                    if (!isActive) return@launch
-                    writeAudioTrack(track, data)
-                    totalBytes += data.size
-                }
+                if (!started || totalBytes == 0L) return@launch
 
                 // 全書き込み後、AudioTrack の実際の再生位置をポーリングして完了を厳密に待つ。
                 //
-                // 以前は `delay(totalDurationMs + 200)` だけで待っていたが、
-                //   ・ write 完了を基準にしていたためカーネルバッファ内の未再生 PCM を見ていない
-                //   ・ 結果として「声は鍵れているのに Job だけ先に終了 or 逆に鍵れてもスピナーが回り続ける」が発生していた。
-                // getPlaybackHeadPosition() はハードウェアが実際に何サンプル鍵らしたかを返すので、これを監視すれば一致する。
+                // getPlaybackHeadPosition() はハードウェアが実際に何サンプル再生したかを返すので、これを監視する。
                 val totalFrames = totalBytes / (channels * bytesPerSample)
                 var lastHead = 0
                 var stallLoops = 0
                 while (isActive) {
                     val head = try {
-                        track.playbackHeadPosition
+                        track?.playbackHeadPosition ?: break
                     } catch (_: Exception) {
                         break
                     }
                     if (head >= totalFrames) break
-                    // 鍵り切ったのにハードが進まないとき (underrun やクリップ ズレ後のタイミング) は
-                    // 最大 1 秒で打ち切る。stallLoops は 20 回 × 50ms で 1 秒。
+                    // 再生が停滞したとき (underrun 等) は最大 1 秒で打ち切る。stallLoops は 20 回 × 50ms で 1 秒。
                     if (head == lastHead) {
                         stallLoops++
                         if (stallLoops >= 20) break

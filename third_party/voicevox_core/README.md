@@ -13,8 +13,8 @@ official Java API package. Gradle can resolve these coordinates:
 - Android: `jp.hiroshiba.voicevoxcore:voicevoxcore-android:0.17.1`
 
 The desktop JAR contains the Java API native bridge for Windows x86/x64,
-macOS x64/arm64, and Linux x64/arm64. The Android AAR is also present, but the
-Android app currently remains pinned to its existing 0.16.4 AAR.
+macOS x64/arm64, and Linux x64/arm64. The Android app uses the 0.17.1 AAR
+from this local Maven repository.
 
 The official `java_packages.zip` SHA-256 was verified before extraction:
 

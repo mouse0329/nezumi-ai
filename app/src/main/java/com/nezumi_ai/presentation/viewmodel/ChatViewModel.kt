@@ -170,15 +170,30 @@ class ChatViewModel(
     }
 
     private val voicevoxStreamingTts: VoicevoxStreamingTts by lazy {
-        VoicevoxStreamingTts { text ->
-            when (TtsPreferences.backend(appContext)) {
-                TtsBackend.VOICEVOX -> voicevoxManager.synthesize(text)
-                TtsBackend.KOKORO, TtsBackend.KITTEN, TtsBackend.PIPER ->
-                    (appContext.applicationContext as MyApplication)
-                        .getNeuralTtsManager()
-                        .synthesize(text)
+        VoicevoxStreamingTts(
+            synthesizeChunk = { text ->
+                when (TtsPreferences.backend(appContext)) {
+                    TtsBackend.VOICEVOX -> voicevoxManager.synthesize(text)
+                    TtsBackend.KOKORO, TtsBackend.KITTEN, TtsBackend.PIPER ->
+                        (appContext.applicationContext as MyApplication)
+                            .getNeuralTtsManager()
+                            .synthesize(text)
+                }
+            },
+            synthesizeStreaming = { text, onPcm ->
+                val backend = TtsPreferences.backend(appContext)
+                when {
+                    backend == TtsBackend.VOICEVOX ->
+                        voicevoxManager.synthesizeStreaming(text, onPcmChunk = onPcm)
+                    TtsPreferences.sherpaStreamingExperimental(appContext) &&
+                        (backend == TtsBackend.KOKORO || backend == TtsBackend.KITTEN || backend == TtsBackend.PIPER) ->
+                        (appContext.applicationContext as MyApplication)
+                            .getNeuralTtsManager()
+                            .synthesizeStreaming(text, onPcmChunk = onPcm)
+                    else -> false
+                }
             }
-        }
+        )
     }
 
     // ── ChatViewModel 分割: プラットフォーム抽象と UseCase (Compose Multiplatform 前提) ──

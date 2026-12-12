@@ -31,7 +31,7 @@ class VoicevoxManager(private val context: Context) {
 
     companion object {
         private const val TAG = "VoicevoxManager"
-        const val VVM_BASE_URL = "https://raw.githubusercontent.com/VOICEVOX/voicevox_vvm/0.16.4/vvms"
+        const val VVM_BASE_URL = "https://raw.githubusercontent.com/VOICEVOX/voicevox_vvm/0.17.1/vvms"
         private const val DICT_URL = "https://downloads.sourceforge.net/open-jtalk/open_jtalk_dic_utf_8-1.11.tar.gz"
         private const val DICT_DIR_NAME = "open_jtalk_dic_utf_8-1.11"
         // 既定は「ずんだもん / ノーマル」(styleId=3)。これは 0.vvm に含まれる。
@@ -308,7 +308,7 @@ class VoicevoxManager(private val context: Context) {
                     synthesizer = BlockingSynthesizer.builder(onnxruntime!!, openJtalk!!).build()
                     voiceModelFile = BlockingVoiceModelFile(modelFile.absolutePath)
                     Log.d(TAG, "VoiceModelFile id: ${voiceModelFile!!.id}")
-                    synthesizer!!.loadVoiceModel(voiceModelFile!!)
+                    synthesizer!!.loadVoiceModel(voiceModelFile!!).perform()
                     Log.d(TAG, "loadVoiceModel done")
                     selectedStyleId = resolveStyleId(voiceModelFile!!)
                     _selectedStyleIdFlow.value = selectedStyleId
@@ -328,6 +328,56 @@ class VoicevoxManager(private val context: Context) {
                     false
                 }
             }
+        }
+    }
+
+    /**
+     * ストリーミング合成（createAudioFeature + セグメント render）。
+     * 約 0.3 秒分ずつ 16-bit LE PCM を onPcmChunk に渡す。
+     * 新形式 VVM (vvm_format_version=2) が必要。非対応時は例外をログして false を返す。
+     *
+     * @return 少なくとも 1 チャンク生成できたら true
+     */
+    suspend fun synthesizeStreaming(
+        text: String,
+        segmentFrames: Int = 28,
+        onPcmChunk: (pcm: ByteArray, sampleRate: Int, channels: Int) -> Unit
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (text.isBlank()) return@withContext false
+        if (!isInitialized) {
+            val loaded = initialize()
+            if (!loaded) {
+                Log.e(TAG, "Synthesizer not initialized and failed to load")
+                return@withContext false
+            }
+        }
+        val currentSynthesizer = synthesizer ?: run {
+            Log.e(TAG, "Synthesizer is null")
+            return@withContext false
+        }
+        try {
+            val audioQuery = currentSynthesizer.createAudioQuery(text, selectedStyleId)
+            val feature = currentSynthesizer.createAudioFeature(audioQuery, selectedStyleId).perform()
+            val total = feature.length()
+            if (total <= 0) return@withContext false
+            val sampleRate = audioQuery.outputSamplingRate
+            val channels = if (audioQuery.outputStereo) 2 else 1
+            var offset = 0
+            var produced = false
+            while (offset < total) {
+                val end = minOf(offset + segmentFrames, total)
+                val pcm = currentSynthesizer.render(feature.slice(offset, end))
+                if (pcm.isNotEmpty()) {
+                    onPcmChunk(pcm, sampleRate, channels)
+                    produced = true
+                }
+                offset = end
+            }
+            scheduleIdleUnload()
+            produced
+        } catch (e: Exception) {
+            Log.e(TAG, "Streaming synthesis failed (model may not support streaming)", e)
+            false
         }
     }
 

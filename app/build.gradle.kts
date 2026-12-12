@@ -467,7 +467,7 @@ dependencies {
     implementation("com.vladsch.flexmark:flexmark-html2md-converter:0.64.8")
 
     // VOICEVOX integration
-    implementation(files("libs/voicevoxcore-android-0.16.4.aar"))
+    implementation(files("../java_packages/jp/hiroshiba/voicevoxcore/voicevoxcore-android/0.17.1/voicevoxcore-android-0.17.1.aar"))
     // Sherpa は同梱 ORT 1.28.2 を別名 (libsherpa_ort1.so) で使う。Java 用 ORT 1.31.1 とは共有しない。
     implementation(sherpaAarDependency)
 

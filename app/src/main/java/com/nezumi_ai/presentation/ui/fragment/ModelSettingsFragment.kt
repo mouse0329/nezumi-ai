@@ -1157,6 +1157,36 @@ open class ModelSettingsFragment : Fragment() {
                     style = MaterialTheme.typography.bodyMedium,
                     color = colorResource(id = R.color.text_primary)
                 )
+                // 試験的: Sherpa-ONNX ストリーミング
+                var sherpaStreaming by remember {
+                    mutableStateOf(com.nezumi_ai.speech.TtsPreferences.sherpaStreamingExperimental(context))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Sherpa-ONNX ストリーミング（試験的）",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colorResource(id = R.color.text_primary)
+                        )
+                        Text(
+                            text = "Kokoro / KittenTTS / Piper でサンプル単位の生成を試みます。不安定な場合はオフにしてください。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorResource(id = R.color.text_secondary)
+                        )
+                    }
+                    Switch(
+                        checked = sherpaStreaming,
+                        onCheckedChange = { enabled ->
+                            sherpaStreaming = enabled
+                            com.nezumi_ai.speech.TtsPreferences.setSherpaStreamingExperimental(context, enabled)
+                        },
+                        colors = nezumiSwitchColors()
+                    )
+                }
                 Button(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { ttsDownloadScreenVisible = true }

@@ -780,7 +780,7 @@ internal fun AboutDialog(
                     AboutInfoRow(stringResource(id = R.string.settings_about_engine_gguf), BuildConfig.LLAMACPP_VERSION)
                     AboutInfoRow(stringResource(id = R.string.settings_about_engine_stable_diffusion), stringResource(id = R.string.settings_about_engine_stable_diffusion_value))
                     if (com.nezumi_ai.voicevox.VoicevoxFeatureFlag.ENABLED) {
-                        AboutInfoRow(stringResource(id = R.string.settings_about_tts_label), "VOICEVOX CORE 0.16.4")
+                        AboutInfoRow(stringResource(id = R.string.settings_about_tts_label), "VOICEVOX CORE 0.17.1")
                     }
                 }
 
