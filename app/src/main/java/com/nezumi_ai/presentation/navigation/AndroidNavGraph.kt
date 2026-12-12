@@ -7,6 +7,7 @@ import androidx.navigation.createGraph
 import androidx.navigation.NavController
 import com.nezumi_ai.R
 import com.nezumi_ai.presentation.ui.fragment.ChatFragment
+import com.nezumi_ai.presentation.ui.fragment.ClusterManagementFragment
 import com.nezumi_ai.presentation.ui.fragment.HelpFragment
 import com.nezumi_ai.presentation.ui.fragment.ImageGenFragment
 import com.nezumi_ai.presentation.ui.fragment.LicenseFragment
@@ -25,6 +26,7 @@ fun NavController.createAppGraph(): NavGraph = createGraph(
 ) {
     fragment<SetupWizardFragment>(R.id.setupWizardFragment)
     fragment<SettingsComposeFragment>(R.id.settingsFragment)
+    fragment<ClusterManagementFragment>(R.id.clusterManagementFragment)
     fragment<SessionListFragment>(R.id.sessionListFragment)
     fragment<LicenseFragment>(R.id.licenseFragment)
     fragment<HelpFragment>(R.id.helpFragment)

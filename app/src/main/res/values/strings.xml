@@ -625,7 +625,7 @@ MarkItDown が各 Office / PDF 形式の読み取りに利用する Python ラ�
     <string name="settings_inference_topk_label">Top-K</string>
     <string name="settings_inference_topp_label">Top-P</string>
     <string name="settings_inference_preload_warning_title">プリロードメモリ警告閾値</string>
-    <string name="settings_inference_preload_warning_desc">モデルサイズに対して必要な空きメモリの割合です。例: 2GBのモデルで100%なら約2GB、4GBのモデルで60%なら約2.4GBの空きメモリが必要です</string>
+    <string name="settings_inference_preload_warning_desc" formatted="false">モデルサイズに対して必要な空きメモリの割合です。例: 2GBのモデルで100%なら約2GB、4GBのモデルで60%なら約2.4GBの空きメモリが必要です</string>
     <string name="settings_inference_setup_open">セットアップを開く</string>
 
     <!-- Setup wizard -->
@@ -1901,7 +1901,7 @@ MarkItDown が各 Office / PDF 形式の読み取りに利用する Python ラ�
 
     <!-- Local OpenAI / llama.cpp compatible API server -->
     <string name="settings_local_api_title">ローカル API サーバー</string>
-    <string name="settings_local_api_desc">llama.cpp server / OpenAI 互換のテキスト API と、画像生成 API（/v1/images/generations）をこの端末で公開します。有効時は通知が表示され、指定ポートで待ち受けます。</string>
+    <string name="settings_local_api_desc">llama.cpp server / OpenAI 互換のテキスト API、画像生成 API（/v1/images/generations）、JSON-RPC（/rpc）をこの端末で公開します。JSON-RPC は ping、models.list、generate に対応します。クラスターの層分割には対応していません。有効時は通知が表示され、指定ポートで待ち受けます。</string>
     <string name="settings_local_api_enable">API サーバーを有効化</string>
     <string name="settings_local_api_port">ポート</string>
     <string name="settings_local_api_port_hint">1024〜65535（既定 8080）</string>
@@ -1915,5 +1915,51 @@ MarkItDown が各 Office / PDF 形式の読み取りに利用する Python ラ�
     <string name="local_api_server_notification_channel_desc">OpenAI 互換 API の稼働通知</string>
     <string name="local_api_server_notification_title">ローカル API サーバー稼働中</string>
     <string name="local_api_server_notification_text">%1$s:%2$d で待ち受け中</string>
+    <string name="cluster_title">クラスター</string>
+    <string name="cluster_not_configured">接続ノードはありません</string>
+    <string name="cluster_node_count">接続ノード: %1$d</string>
+    <string name="cluster_status_unavailable">クラスター状態を取得できません</string>
+    <string name="cluster_set_action">設定</string>
+    <string name="cluster_description">Wi-Fi上のAndroid端末を安全に接続し、GGUFモデルの層を分散します。両端末でこの画面を開いてください。</string>
+    <string name="cluster_permission_required">端末間の接続にはローカルネットワーク権限が必要です。</string>
+    <string name="cluster_permission_denied">ローカルネットワーク権限が許可されていません。</string>
+    <string name="cluster_grant_permission">権限を許可</string>
+    <string name="cluster_service_unavailable">GGUFサービスを利用できません。</string>
+    <string name="cluster_host_section">ホストとして接続</string>
+    <string name="cluster_transport_wifi">Wi-Fi</string>
+    <string name="cluster_transport_usb">USBテザリング</string>
+    <string name="cluster_wifi_hint">同じWi-Fiネットワークに接続してください。</string>
+    <string name="cluster_usb_tethering_hint">両端末でUSBテザリングを有効にし、USBネットワーク接続を確認してください。</string>
+    <string name="cluster_invite_create">招待を作成</string>
+    <string name="cluster_waiting">接続を待つ</string>
+    <string name="cluster_invitation_label">招待情報（相手側に貼り付けてください）</string>
+    <string name="cluster_copy_invitation">招待情報をコピー</string>
+    <string name="cluster_invitation_qr">クラスター招待QRコード</string>
+    <string name="cluster_scan_qr">QRコードを読み取る</string>
+    <string name="cluster_scan_prompt">クラスター招待QRコードを読み取ります</string>
+    <string name="cluster_camera_permission_denied">QR読み取りにはカメラ権限が必要です。</string>
+    <string name="cluster_join_section">招待から参加</string>
+    <string name="cluster_join_invitation">招待情報 JSON</string>
+    <string name="cluster_join_action">参加</string>
+    <string name="cluster_nodes">接続ノード</string>
+    <string name="cluster_no_nodes">接続済みノードはありません。</string>
+    <string name="cluster_worker_serving">この端末はクラスターのワーカーモードで稼働中です。</string>
+    <string name="cluster_refresh">更新</string>
+    <string name="cluster_node_summary">ノード %2$d ・ %1$d デバイス</string>
+    <string name="cluster_memory_summary">空き %1$s / 合計 %2$s ・ 往復 %3$d ms</string>
+    <string name="cluster_layer_split">層の割り当て</string>
+    <string name="cluster_loaded_model">モデル: %1$s</string>
+    <string name="cluster_no_gguf_loaded">層を適用するにはGGUFモデルをロードしてください。</string>
+    <string name="cluster_layer_split_help">割り当てるノードを選び、モデルの transformer block 数と各端末の担当 block 数を入力してください。出力層は最後の有効端末に割り当てます。</string>
+    <string name="cluster_total_blocks">モデルの transformer block 数</string>
+    <string name="cluster_host_layers">この端末の担当 block 数</string>
+    <string name="cluster_node_layers">ノード %1$d の担当 block 数</string>
+    <string name="cluster_layer_count_invalid">層数を確認してください。合計がモデルの block 数を超えていないか確認してください。</string>
+    <string name="cluster_apply_layers">割り当てを適用</string>
+    <string name="cluster_layers_applied">%1$d層の割り当てでモデルを再ロードしました。</string>
+    <string name="cluster_reload_notice">適用すると現在の推論を停止し、モデルを再ロードします。</string>
+    <string name="cluster_operation_failed">クラスター操作に失敗しました。</string>
+    <string name="cluster_operation_succeeded">操作が完了しました。</string>
+    <string name="cluster_copied">招待情報をコピーしました</string>
 
 </resources>

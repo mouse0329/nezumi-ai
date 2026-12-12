@@ -27,7 +27,7 @@ class MnnSdProbeInstrumentedTest {
         val modelPath = args.getString("modelPath")
             ?: return@runBlocking // skip when arg not provided
 
-        val module = MnnSdModule()
+        val module = MnnSdModule(InstrumentationRegistry.getInstrumentation().targetContext)
         try {
             assertTrue("mnn_sd_jni not loaded", module.isNativeAvailable())
             val result = module.probeModelDirectory(modelPath)
@@ -41,7 +41,6 @@ class MnnSdProbeInstrumentedTest {
 
             assertTrue("probe errors: ${result.errors}", result.ok)
         } finally {
-            module.close()
         }
     }
 

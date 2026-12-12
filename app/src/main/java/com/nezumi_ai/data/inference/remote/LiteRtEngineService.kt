@@ -45,6 +45,27 @@ class LiteRtEngineService : Service() {
 
     private val binder = object : IRemoteInferenceEngine.Stub() {
 
+        override fun startClusterPairing(transport: String?): String =
+            throw UnsupportedOperationException("Cluster inference is available only for GGUF models")
+
+        override fun acceptClusterPairing(callback: IRemoteStringCallback?) {
+            callback?.onError("Cluster inference is available only for GGUF models")
+        }
+
+        override fun joinCluster(invitationJson: String?, callback: IRemoteStringCallback?) {
+            callback?.onError("Cluster inference is available only for GGUF models")
+        }
+
+        override fun getClusterNodes(): String = """{"nodes":[],"workerServing":false}"""
+
+        override fun setClusterPlacement(
+            endpoints: IntArray?,
+            splitWeights: FloatArray?,
+            callback: IRemoteStringCallback?
+        ) {
+            callback?.onError("Cluster inference is available only for GGUF models")
+        }
+
         override fun probeToolCallingSupport(modelPath: String?, chatTemplate: String?, callback: IRemoteStringCallback?) {
             if (callback == null) return
             serviceScope.launch {

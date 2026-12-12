@@ -3,6 +3,7 @@
     <item name="nav_host_fragment_content_main" type="id" />
     <item name="setupWizardFragment" type="id" />
     <item name="settingsFragment" type="id" />
+    <item name="clusterManagementFragment" type="id" />
     <item name="sessionListFragment" type="id" />
     <item name="licenseFragment" type="id" />
     <item name="helpFragment" type="id" />

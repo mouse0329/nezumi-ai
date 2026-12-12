@@ -358,6 +358,7 @@ class MainActivity : AppCompatActivity() {
                             exportSessions(sessions)
                         },
                         onSettingsClick = { navigateFromDrawer(R.id.settingsFragment) },
+                        onClusterClick = { navigateFromDrawer(R.id.clusterManagementFragment) },
                         onModelSettingsClick = { navigateFromDrawer(R.id.modelSettingsFragment) },
                         onPresetSettingsClick = { navigateFromDrawer(R.id.presetSettingsFragment) },
                         onMiniAppsClick = { navigateFromDrawer(R.id.miniAppManagerFragment) },

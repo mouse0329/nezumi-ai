@@ -284,6 +284,8 @@ if(EXISTS ${LLAMA_CPP_UPSTREAM_DIR}/CMakeLists.txt)
 
     # --- バックエンド ---
     set(GGML_CPU_REPACK ON CACHE BOOL "" FORCE)   # 量子化 GEMM の速度を優先
+    set(GGML_RPC ON CACHE BOOL "" FORCE)
+    set(GGML_RPC_RDMA OFF CACHE BOOL "" FORCE)
     set(GGML_OPENCL ${NEZUMI_OPENCL_READY} CACHE BOOL "" FORCE)
     set(GGML_VULKAN ${NEZUMI_VULKAN_READY} CACHE BOOL "" FORCE)
     if(NEZUMI_OPENCL_READY)
@@ -300,6 +302,30 @@ if(EXISTS ${LLAMA_CPP_UPSTREAM_DIR}/CMakeLists.txt)
     # llama.cpp's dynamic backend loader requires BUILD_SHARED_LIBS.
     set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
     add_subdirectory(${LLAMA_CPP_UPSTREAM_DIR} ${CMAKE_BINARY_DIR}/llama_cpp_upstream)
+
+    # RPC is restricted to app-owned socket pairs. Never expose upstream's
+    # unauthenticated listener or its server-to-server communication sockets.
+    if(ANDROID AND TARGET ggml-rpc)
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+        set(_rpc_src "${LLAMA_CPP_UPSTREAM_DIR}/ggml/src/ggml-rpc")
+        set(_rpc_generated "${CMAKE_BINARY_DIR}/nezumi_rpc")
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/cluster/prepare_rpc.py"
+                    "${_rpc_src}" "${_rpc_generated}"
+            RESULT_VARIABLE _rpc_patch_result
+        )
+        if(NOT _rpc_patch_result EQUAL 0)
+            message(FATAL_ERROR "Failed to prepare the secure RPC transport")
+        endif()
+        set_property(TARGET ggml-rpc PROPERTY SOURCES
+            "${_rpc_generated}/ggml-rpc.cpp"
+            "${_rpc_src}/log.cpp"
+            "${_rpc_generated}/transport.cpp")
+        target_include_directories(ggml-rpc PRIVATE "${_rpc_src}" "${CMAKE_SOURCE_DIR}/cluster")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${CMAKE_SOURCE_DIR}/cluster/prepare_rpc.py"
+            "${_rpc_src}/ggml-rpc.cpp" "${_rpc_src}/transport.cpp" "${_rpc_src}/transport.h")
+    endif()
 
     # armv9 CPU バリアントは vendor llama.cpp 側で生成しない。
     # ggml_add_backend_library() が add_dependencies(ggml ...) するため、
@@ -364,6 +390,7 @@ if(EXISTS ${LLAMA_CPP_UPSTREAM_DIR}/CMakeLists.txt)
     endforeach()
     nezumi_export_backend(ggml-opencl)
     nezumi_export_backend(ggml-vulkan)
+    nezumi_export_backend(ggml-rpc)
 
         # Keep the app itself in Debug while compiling the llama.cpp inference
         # targets with Release-level optimization in every app build variant.

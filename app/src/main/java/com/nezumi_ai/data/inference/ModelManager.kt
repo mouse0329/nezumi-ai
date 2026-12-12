@@ -103,6 +103,34 @@ class ModelManager(
         }
     }
 
+    fun clusterGgufEngine(): RemoteGgufInferenceEngine =
+        getOrCreateGgufEngine()
+            ?: throw IllegalStateException("GGUF inference service is unavailable")
+
+    suspend fun applyClusterPlacement(
+        endpoints: IntArray,
+        splitWeights: FloatArray,
+    ): Result<Unit> {
+        val engine = activeEngine as? RemoteGgufInferenceEngine
+            ?: return Result.failure(IllegalStateException("Load a GGUF model before applying cluster placement"))
+        val modelName = currentModelName
+            ?: return Result.failure(IllegalStateException("Load a GGUF model before applying cluster placement"))
+        val config = currentConfig
+            ?: return Result.failure(IllegalStateException("GGUF model configuration is unavailable"))
+
+        val unloaded = unloadModel()
+        if (unloaded.isFailure) return unloaded
+        val placement = runCatching { engine.setClusterPlacement(endpoints, splitWeights) }
+        if (placement.isFailure) {
+            val originalError = placement.exceptionOrNull()
+                ?: IllegalStateException("Cluster placement failed")
+            val restored = initializeModel(modelName, config)
+            restored.exceptionOrNull()?.let(originalError::addSuppressed)
+            return Result.failure(originalError)
+        }
+        return initializeModel(modelName, config)
+    }
+
     private fun shouldUseGgufEngine(modelName: String): Boolean {
         val trimmed = modelName.trim()
         val lowered = trimmed.lowercase()

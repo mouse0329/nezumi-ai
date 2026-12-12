@@ -33,11 +33,13 @@
 #include <cctype>
 #include <chrono>
 #include <cerrno>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <fstream>
 #include <mutex>
+#include <limits>
 #include <sched.h>
 #include <string>
 #include <thread>
@@ -155,6 +157,11 @@ static constexpr float CONTEXT_SHIFT_DISCARD_RATIO = 0.5f;
 // stop word 判定用に保持する生成テキストの最大長
 static constexpr size_t STOP_WORD_BUFFER_MAX = 1024;
 static std::once_flag g_backend_init_once;
+static std::mutex g_cluster_devices_mutex;
+static std::vector<ggml_backend_dev_t> g_cluster_rpc_devices;
+static std::vector<float> g_cluster_tensor_split;
+static std::vector<int> g_cluster_rpc_endpoints;
+static bool g_cluster_placement_valid = false;
 
 static bool nezumi_iequals(const char *a, const char *b)
 {
@@ -256,6 +263,167 @@ static void nezumi_ensure_backends()
     llama_backend_init();
 }
 
+static ggml_backend_reg_t nezumi_rpc_backend()
+{
+    std::call_once(g_backend_init_once, []() { nezumi_ensure_backends(); });
+    auto reg = ggml_backend_reg_by_name("RPC");
+    if (!reg) LOGE("RPC backend unavailable");
+    return reg;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeSetClusterPlacement(
+    JNIEnv *env, jobject, jintArray j_endpoints, jfloatArray j_split_weights)
+{
+    if (!j_endpoints || !j_split_weights) return JNI_FALSE;
+    const jsize n_endpoints = env->GetArrayLength(j_endpoints);
+    const jsize n_weights = env->GetArrayLength(j_split_weights);
+    if (n_endpoints <= 0 || n_weights != n_endpoints + 1) return JNI_FALSE;
+    std::vector<jint> endpoints(static_cast<size_t>(n_endpoints));
+    std::vector<jfloat> weights(static_cast<size_t>(n_weights));
+    env->GetIntArrayRegion(j_endpoints, 0, n_endpoints, endpoints.data());
+    env->GetFloatArrayRegion(j_split_weights, 0, n_weights, weights.data());
+    if (env->ExceptionCheck()) return JNI_FALSE;
+
+    float weight_sum = 0.0f;
+    for (float weight : weights)
+    {
+        if (!std::isfinite(weight) || weight < 0.0f) return JNI_FALSE;
+        weight_sum += weight;
+    }
+    if (!std::isfinite(weight_sum) || weight_sum <= 0.0f) return JNI_FALSE;
+    std::vector<ggml_backend_dev_t> devices;
+    std::vector<int> registered_endpoints;
+    auto reg = nezumi_rpc_backend();
+    auto add_server = reg ? reinterpret_cast<ggml_backend_reg_t (*)(const char *)>(
+        ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_add_server")) : nullptr;
+    if (!add_server) return JNI_FALSE;
+    for (jint endpoint : endpoints)
+    {
+        if (endpoint < 1 || endpoint > 65535 ||
+            std::find(registered_endpoints.begin(), registered_endpoints.end(), endpoint) != registered_endpoints.end())
+        {
+            return JNI_FALSE;
+        }
+        const std::string name = "nezumi-fd:" + std::to_string(endpoint);
+        auto server = add_server(name.c_str());
+        if (!server || ggml_backend_reg_dev_count(server) != 1) return JNI_FALSE;
+        auto device = ggml_backend_reg_dev_get(server, 0);
+        if (!device) return JNI_FALSE;
+        devices.push_back(device);
+        registered_endpoints.push_back(endpoint);
+    }
+    if (devices.size() != endpoints.size()) return JNI_FALSE;
+
+    std::lock_guard<std::mutex> lock(g_cluster_devices_mutex);
+    g_cluster_rpc_devices = std::move(devices);
+    g_cluster_rpc_endpoints = std::move(registered_endpoints);
+    g_cluster_tensor_split.assign(weights.begin(), weights.end());
+    g_cluster_placement_valid = true;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeClearClusterPlacement(
+    JNIEnv *, jobject)
+{
+    std::lock_guard<std::mutex> lock(g_cluster_devices_mutex);
+    g_cluster_rpc_devices.clear();
+    g_cluster_rpc_endpoints.clear();
+    g_cluster_tensor_split.clear();
+    g_cluster_placement_valid = false;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeRpcRegisterFd(
+    JNIEnv *, jobject, jint endpoint, jint fd)
+{
+    auto reg = nezumi_rpc_backend();
+    auto fn = reg ? reinterpret_cast<bool (*)(int, int)>(
+        ggml_backend_reg_get_proc_address(reg, "nezumi_rpc_register_fd")) : nullptr;
+    if (!fn || !fn(endpoint, fd))
+    {
+        LOGE("Unable to register RPC socket");
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeRpcCancelFd(
+    JNIEnv *, jobject, jint endpoint)
+{
+    auto reg = nezumi_rpc_backend();
+    auto fn = reg ? reinterpret_cast<void (*)(int)>(
+        ggml_backend_reg_get_proc_address(reg, "nezumi_rpc_cancel_fd")) : nullptr;
+    if (!fn)
+    {
+        LOGE("Unable to cancel RPC socket: backend unavailable");
+        return;
+    }
+    fn(endpoint);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeRpcServeFd(
+    JNIEnv *, jobject, jint fd, jint threads)
+{
+    auto reg = nezumi_rpc_backend();
+    auto fn = reg ? reinterpret_cast<bool (*)(int, ggml_backend_dev_t, size_t)>(
+        ggml_backend_reg_get_proc_address(reg, "nezumi_rpc_serve_fd")) : nullptr;
+    auto device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    if (!fn || !device || threads <= 0 || !fn(fd, device, static_cast<size_t>(threads)))
+    {
+        LOGE("Unable to serve RPC socket");
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeRpcAddServer(
+    JNIEnv *, jobject, jint endpoint)
+{
+    if (endpoint < 1 || endpoint > 65535) return -1;
+    auto reg = nezumi_rpc_backend();
+    auto fn = reg ? reinterpret_cast<ggml_backend_reg_t (*)(const char *)>(
+        ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_add_server")) : nullptr;
+    if (!fn)
+    {
+        LOGE("RPC backend cannot register a server");
+        return -1;
+    }
+    const std::string name = "nezumi-fd:" + std::to_string(endpoint);
+    auto server = fn(name.c_str());
+    if (!server)
+    {
+        LOGE("Unable to connect RPC socket");
+        return -1;
+    }
+    return static_cast<jint>(ggml_backend_reg_dev_count(server));
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_nezumi_1ai_data_inference_LlamaBridge_nativeRpcDeviceMemory(
+    JNIEnv *env, jobject, jint endpoint)
+{
+    if (endpoint < 1 || endpoint > 65535) return nullptr;
+    auto reg = nezumi_rpc_backend();
+    auto add_server = reg ? reinterpret_cast<ggml_backend_reg_t (*)(const char *)>(
+        ggml_backend_reg_get_proc_address(reg, "ggml_backend_rpc_add_server")) : nullptr;
+    if (!add_server) return nullptr;
+    const std::string name = "nezumi-fd:" + std::to_string(endpoint);
+    auto server = add_server(name.c_str());
+    if (!server || ggml_backend_reg_dev_count(server) != 1) return nullptr;
+    size_t free_bytes = 0;
+    size_t total_bytes = 0;
+    ggml_backend_dev_memory(ggml_backend_reg_dev_get(server, 0), &free_bytes, &total_bytes);
+    const jlong values[2] = {static_cast<jlong>(free_bytes), static_cast<jlong>(total_bytes)};
+    jlongArray result = env->NewLongArray(2);
+    if (result) env->SetLongArrayRegion(result, 0, 2, values);
+    return result;
+}
+
 static const char *nezumi_backend_reg_want(const char *gpu_backend)
 {
     if (gpu_backend == nullptr || gpu_backend[0] == '\0' || nezumi_iequals(gpu_backend, "CPU"))
@@ -270,11 +438,41 @@ static const char *nezumi_backend_reg_want(const char *gpu_backend)
 // gpu_backend: 要求されたバックエンド文字列 ("CPU" / "OPENCL" / "VULKAN")。
 // n_gpu_layers: 失敗時に 0 へ書き換えられる（in/out）。
 // fallback_occurred: 要求バックエンドが見つからずCPUにフォールバックした場合 true（out）。
-static std::vector<ggml_backend_dev_t> nezumi_collect_devices(const char *gpu_backend, int *n_gpu_layers, bool *fallback_occurred)
+static std::vector<ggml_backend_dev_t> nezumi_collect_devices(
+    const char *gpu_backend,
+    int *n_gpu_layers,
+    bool *fallback_occurred,
+    std::vector<float> *cluster_tensor_split,
+    bool *cluster_placement_valid_out)
 {
     std::vector<ggml_backend_dev_t> selected;
+    std::vector<ggml_backend_dev_t> cluster_rpc_devices;
+    bool cluster_placement_valid = false;
+    {
+        std::lock_guard<std::mutex> lock(g_cluster_devices_mutex);
+        cluster_rpc_devices = g_cluster_rpc_devices;
+        if (cluster_tensor_split) *cluster_tensor_split = g_cluster_tensor_split;
+        cluster_placement_valid = g_cluster_placement_valid;
+    }
+    if (cluster_placement_valid_out) *cluster_placement_valid_out = cluster_placement_valid;
     if (fallback_occurred)
         *fallback_occurred = false;
+
+    if (cluster_placement_valid)
+    {
+        auto cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (!cpu || cluster_rpc_devices.empty())
+        {
+            if (n_gpu_layers) *n_gpu_layers = 0;
+            if (fallback_occurred) *fallback_occurred = true;
+            selected.push_back(nullptr);
+            return selected;
+        }
+        selected.push_back(cpu);
+        selected.insert(selected.end(), cluster_rpc_devices.begin(), cluster_rpc_devices.end());
+        selected.push_back(nullptr);
+        return selected;
+    }
 
     const char *want = nezumi_backend_reg_want(gpu_backend);
     if (want == nullptr)
@@ -1176,9 +1374,12 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaInit(
     const std::string requested_gpu_backend = gpu_backend_chars ? gpu_backend_chars : "CPU";
     const std::string model_path_str = model_path ? model_path : "";
     int gpu_layers = n_gpu_layers;
+    std::vector<float> cluster_tensor_split;
+    bool cluster_placement_valid = false;
     bool gpu_backend_fallback_occurred = false;
     std::vector<ggml_backend_dev_t> devices = nezumi_collect_devices(
-        requested_gpu_backend.c_str(), &gpu_layers, &gpu_backend_fallback_occurred);
+        requested_gpu_backend.c_str(), &gpu_layers, &gpu_backend_fallback_occurred,
+        &cluster_tensor_split, &cluster_placement_valid);
     // フォールバック時は実際に使われたバックエンドを "CPU" として記録する。
     // ログや呼び出し元 (Kotlin) には「要求値」ではなくこちらを返す。
     // Vulkan が使えてもハイブリッドモデルだから、という理由では立てない。
@@ -1190,6 +1391,32 @@ Java_com_nezumi_1ai_data_inference_LlamaBridge_llamaInit(
 
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = gpu_layers;
+    if (cluster_placement_valid)
+    {
+        if (cluster_tensor_split.size() != devices.size() - 1)
+        {
+            LOGE("llamaInit: invalid cluster split weights");
+            env->ReleaseStringUTFChars(j_model_path, model_path);
+            if (gpu_backend_chars) env->ReleaseStringUTFChars(j_gpu_backend, gpu_backend_chars);
+            if (cache_type_k_chars) env->ReleaseStringUTFChars(j_cache_type_k, cache_type_k_chars);
+            if (cache_type_v_chars) env->ReleaseStringUTFChars(j_cache_type_v, cache_type_v_chars);
+            return 0L;
+        }
+        float cluster_layers = 0.0f;
+        for (float weight : cluster_tensor_split) cluster_layers += weight;
+        if (!std::isfinite(cluster_layers) || cluster_layers <= 0.0f ||
+            cluster_layers > static_cast<float>(std::numeric_limits<int>::max()))
+        {
+            LOGE("llamaInit: invalid cluster layer count");
+            env->ReleaseStringUTFChars(j_model_path, model_path);
+            if (gpu_backend_chars) env->ReleaseStringUTFChars(j_gpu_backend, gpu_backend_chars);
+            if (cache_type_k_chars) env->ReleaseStringUTFChars(j_cache_type_k, cache_type_k_chars);
+            return 0L;
+        }
+        gpu_layers = static_cast<int>(cluster_layers);
+        mparams.n_gpu_layers = gpu_layers;
+        mparams.tensor_split = cluster_tensor_split.data();
+    }
     // 常にヌル終端リストを渡す。NULL は全デバイスで、CPU 指定でも
     // llama_prepare_model_devices が Vulkan0 (Mali) を掴む。Qwen3.5 の
     // Gated DeltaNet がその経路で壊れ、'@' や空白の繰り返しになる。

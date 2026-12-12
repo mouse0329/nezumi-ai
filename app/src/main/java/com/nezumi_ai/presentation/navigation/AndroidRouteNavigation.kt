@@ -36,6 +36,7 @@ fun NavController.navigateAppRoute(
             }.takeIf { route.startSection != null },
             options,
         )
+        AppRoute.ClusterManagement -> navigate(R.id.clusterManagementFragment, null, options)
         AppRoute.SessionList -> navigate(R.id.sessionListFragment, null, options)
         AppRoute.License -> navigate(R.id.licenseFragment, null, options)
         AppRoute.Help -> navigate(R.id.helpFragment, null, options)

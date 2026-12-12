@@ -16,6 +16,14 @@ object LlamaBridge {
 
     external fun nativeTemplateSupportsTools(chatTemplate: String): Boolean
 
+    external fun nativeRpcRegisterFd(endpoint: Int, fd: Int): Boolean
+    external fun nativeRpcCancelFd(endpoint: Int)
+    external fun nativeRpcServeFd(fd: Int, threads: Int): Boolean
+    external fun nativeRpcAddServer(endpoint: Int): Int
+    external fun nativeRpcDeviceMemory(endpoint: Int): LongArray?
+    external fun nativeSetClusterPlacement(endpoints: IntArray, splitWeights: FloatArray): Boolean
+    external fun nativeClearClusterPlacement()
+
     @Volatile
     private var libraryLoaded: Boolean = false
 

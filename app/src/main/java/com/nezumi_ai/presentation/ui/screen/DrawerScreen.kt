@@ -87,6 +87,7 @@ fun DrawerContent(
     onBulkSetPin: (List<ChatSessionEntity>, pinned: Boolean) -> Unit = { _, _ -> },
     onBulkExportSessions: (List<ChatSessionEntity>) -> Unit = {},
     onSettingsClick: () -> Unit,
+    onClusterClick: () -> Unit,
     onModelSettingsClick: () -> Unit,
     onPresetSettingsClick: () -> Unit,
     onMiniAppsClick: () -> Unit,
@@ -177,6 +178,14 @@ fun DrawerContent(
                 modifier = Modifier.weight(1f)
             )
         }
+        DrawerOutlinedButton(
+            text = stringResource(R.string.cluster_title),
+            iconRes = R.drawable.deployed_code_24,
+            onClick = onClusterClick,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp),
+        )
 
         // Mini Apps (Mini App Platform 仕様 v1.1 §35.5: Mini App Manager が唯一の入口)
         // ベータのため標準では非表示。全般設定のスイッチで表示。

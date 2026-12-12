@@ -150,6 +150,14 @@ interface IRemoteInferenceEngine {
      */
     String estimateMemoryUsage(String modelPath, int nCtx, int nGpuLayers, int nBatch, String kvCacheType);
 
+    /** GGUF worker-only cluster pairing; invitation JSON contains a short-lived secret. */
+    String startClusterPairing(String transport);
+    void acceptClusterPairing(IRemoteStringCallback callback);
+    void joinCluster(String invitationJson, IRemoteStringCallback callback);
+    String getClusterNodes();
+    void setClusterPlacement(in int[] endpoints, in float[] splitWeights,
+                             IRemoteStringCallback callback);
+
     /**
      * GGUF プロセス用: Qwen3-TTS のデバッグ合成 (設定画面のデバッグ機能)。
      * llama_bridge をメインプロセスにロードしないため、TTS も :gguf 側で実行する。

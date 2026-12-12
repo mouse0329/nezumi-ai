@@ -750,7 +750,7 @@ Used by the web page fetch tool to convert fetched HTML into Markdown. Version u
     <string name="settings_inference_topk_label">Top-K</string>
     <string name="settings_inference_topp_label">Top-P</string>
     <string name="settings_inference_preload_warning_title">Preload memory warning threshold</string>
-    <string name="settings_inference_preload_warning_desc">Percentage of free memory required relative to the model size. E.g. a 2GB model at 100% needs about 2GB free, and a 4GB model at 60% needs about 2.4GB free.</string>
+    <string name="settings_inference_preload_warning_desc" formatted="false">Percentage of free memory required relative to the model size. E.g. a 2GB model at 100% needs about 2GB free, and a 4GB model at 60% needs about 2.4GB free.</string>
     <string name="settings_inference_setup_open">Open setup</string>
     <string name="settings_inference_context_shift_title">Context shift</string>
     <string name="settings_inference_context_shift_desc">Automatically remove older content when the context is full.</string>
@@ -1817,7 +1817,7 @@ When you attach and send it, the contents are automatically converted to Markdow
 
     <!-- Local OpenAI / llama.cpp compatible API server -->
     <string name="settings_local_api_title">Local API server</string>
-    <string name="settings_local_api_desc">Expose OpenAI / llama.cpp-server compatible text APIs and an image generation API (/v1/images/generations) on this device. When enabled, a notification is shown and the server listens on the configured port.</string>
+    <string name="settings_local_api_desc">Expose OpenAI / llama.cpp-server compatible text APIs, an image generation API (/v1/images/generations), and JSON-RPC (/rpc) on this device. JSON-RPC supports ping, models.list, and generate; it does not support distributed layer splitting. When enabled, a notification is shown and the server listens on the configured port.</string>
     <string name="settings_local_api_enable">Enable API server</string>
     <string name="settings_local_api_port">Port</string>
     <string name="settings_local_api_port_hint">1024–65535 (default 8080)</string>
@@ -1831,5 +1831,51 @@ When you attach and send it, the contents are automatically converted to Markdow
     <string name="local_api_server_notification_channel_desc">Notification while the OpenAI-compatible API is running</string>
     <string name="local_api_server_notification_title">Local API server running</string>
     <string name="local_api_server_notification_text">Listening on %1$s:%2$d</string>
+    <string name="cluster_title">Cluster</string>
+    <string name="cluster_not_configured">No connected nodes</string>
+    <string name="cluster_node_count">Connected nodes: %1$d</string>
+    <string name="cluster_status_unavailable">Unable to load cluster status</string>
+    <string name="cluster_set_action">Configure</string>
+    <string name="cluster_description">Securely connect Android devices over Wi-Fi to split GGUF model layers. Open this screen on both devices.</string>
+    <string name="cluster_permission_required">Local network permission is required to connect devices.</string>
+    <string name="cluster_permission_denied">Local network permission was not granted.</string>
+    <string name="cluster_grant_permission">Grant permission</string>
+    <string name="cluster_service_unavailable">The GGUF service is unavailable.</string>
+    <string name="cluster_host_section">Connect as host</string>
+    <string name="cluster_transport_wifi">Wi-Fi</string>
+    <string name="cluster_transport_usb">USB tethering</string>
+    <string name="cluster_wifi_hint">Connect both devices to the same Wi-Fi network.</string>
+    <string name="cluster_usb_tethering_hint">Enable USB tethering on both devices and verify the USB network link is available.</string>
+    <string name="cluster_invite_create">Create invitation</string>
+    <string name="cluster_waiting">Wait for a connection</string>
+    <string name="cluster_invitation_label">Invitation (paste it on the peer device)</string>
+    <string name="cluster_copy_invitation">Copy invitation</string>
+    <string name="cluster_invitation_qr">Cluster invitation QR code</string>
+    <string name="cluster_scan_qr">Scan QR code</string>
+    <string name="cluster_scan_prompt">Scan a cluster invitation QR code</string>
+    <string name="cluster_camera_permission_denied">Camera permission is required to scan QR codes.</string>
+    <string name="cluster_join_section">Join with invitation</string>
+    <string name="cluster_join_invitation">Invitation JSON</string>
+    <string name="cluster_join_action">Join</string>
+    <string name="cluster_nodes">Connected nodes</string>
+    <string name="cluster_no_nodes">No connected nodes.</string>
+    <string name="cluster_worker_serving">This device is serving as a cluster worker.</string>
+    <string name="cluster_refresh">Refresh</string>
+    <string name="cluster_node_summary">Node %2$d ・ %1$d device(s)</string>
+    <string name="cluster_memory_summary">%1$s free / %2$s total ・ %3$d ms RTT</string>
+    <string name="cluster_layer_split">Layer assignment</string>
+    <string name="cluster_loaded_model">Model: %1$s</string>
+    <string name="cluster_no_gguf_loaded">Load a GGUF model before applying layer assignments.</string>
+    <string name="cluster_layer_split_help">Select nodes, then enter the model\'s transformer block count and the blocks assigned to each device. The output layer is assigned to the last active device.</string>
+    <string name="cluster_total_blocks">Transformer block count</string>
+    <string name="cluster_host_layers">Blocks assigned to this device</string>
+    <string name="cluster_node_layers">Blocks assigned to node %1$d</string>
+    <string name="cluster_layer_count_invalid">Check the block counts. Their total must not exceed the model\'s block count.</string>
+    <string name="cluster_apply_layers">Apply assignment</string>
+    <string name="cluster_layers_applied">Reloaded the model with %1$d offloaded layers.</string>
+    <string name="cluster_reload_notice">Applying an assignment stops current inference and reloads the model.</string>
+    <string name="cluster_operation_failed">Cluster operation failed.</string>
+    <string name="cluster_operation_succeeded">Operation completed.</string>
+    <string name="cluster_copied">Invitation copied</string>
 
 </resources>

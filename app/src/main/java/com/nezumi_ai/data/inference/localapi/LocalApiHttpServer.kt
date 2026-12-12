@@ -21,7 +21,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -46,6 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - POST /v1/completions  /completion  /completions
  *  - POST /v1/images/generations
  *  - POST /nezumi/v1/image/generate（独自拡張: negative_prompt / steps / cfg / seed 等）
+ *  - POST /rpc /jsonrpc /v1/rpc   （JSON-RPC 2.0。method: ping / models.list / generate）
  *
  * 依存追加を避けるため [ServerSocket] 直実装（[com.nezumi_ai.data.miniapp.MiniAppHttpServer] と同方針）。
  * テキスト推論は [ModelManager] シングルトン経由。画像生成は [EngineManager.acquireLocalDream]。
@@ -165,6 +168,9 @@ class LocalApiHttpServer(
                     path == "/images/generations"
                 ) -> {
                 handleImageGenerate(output, body)
+            }
+            method == "POST" && (path == "/rpc" || path == "/jsonrpc" || path == "/v1/rpc") -> {
+                handleJsonRpc(output, body)
             }
             method == "OPTIONS" -> {
                 // CORS preflight
@@ -724,6 +730,161 @@ class LocalApiHttpServer(
                 errorBody("generation_failed", t.message ?: t.javaClass.simpleName)
             )
         }
+    }
+
+    /**
+     * JSON-RPC 2.0 エンドポイント。
+     * 対応 method:
+     *  - ping / health : 生存確認
+     *  - models.list   : モデル一覧（/v1/models 相当）
+     *  - generate      : 単純テキスト生成（params.prompt 必須）
+     */
+    private fun handleJsonRpc(output: OutputStream, body: String) {
+        val request = try {
+            val parser = JSONTokener(body)
+            val value = parser.nextValue()
+            if (parser.nextClean() != '\u0000') throw JSONException("Trailing data")
+            value
+        } catch (_: JSONException) {
+            val error = jsonRpcError(null, -32700, "Parse error")
+            respondJson(output, error.httpCode, error.body.toString())
+            return
+        }
+
+        if (request is JSONArray) {
+            if (request.length() == 0) {
+                val error = jsonRpcError(null, -32600, "Invalid Request")
+                respondJson(output, error.httpCode, error.body.toString())
+                return
+            }
+            val responses = JSONArray()
+            for (i in 0 until request.length()) {
+                processJsonRpcRequest(request.opt(i))?.let { responses.put(it.body) }
+            }
+            if (responses.length() == 0) {
+                respondJson(output, 204, "")
+            } else {
+                respondJson(output, 200, responses.toString())
+            }
+        } else {
+            val response = processJsonRpcRequest(request)
+            if (response == null) {
+                respondJson(output, 204, "")
+            } else {
+                respondJson(output, response.httpCode, response.body.toString())
+            }
+        }
+    }
+
+    private data class JsonRpcResponse(val httpCode: Int, val body: JSONObject)
+
+    private fun processJsonRpcRequest(request: Any?): JsonRpcResponse? {
+        val req = request as? JSONObject ?: return jsonRpcError(null, -32600, "Invalid Request")
+        val id = req.opt("id")
+        if (id != null && id != JSONObject.NULL && id !is String && id !is Number) {
+            return jsonRpcError(null, -32600, "Invalid Request: invalid id")
+        }
+        val method = req.opt("method") as? String
+        if (req.opt("jsonrpc") != "2.0" || method.isNullOrBlank()) {
+            return jsonRpcError(id, -32600, "Invalid Request")
+        }
+        val notification = !req.has("id")
+        val params = req.opt("params")
+
+        val response = try {
+            when {
+                params != null && params !is JSONObject && params !is JSONArray ->
+                    jsonRpcError(id, -32602, "Invalid params")
+                method == "ping" || method == "health" -> {
+                    val result = JSONObject()
+                        .put("status", "ok")
+                        .put("port", port)
+                    jsonRpcResult(id, result)
+                }
+                method == "models.list" -> {
+                    jsonRpcResult(id, JSONObject(modelsBody()))
+                }
+                method == "generate" -> {
+                    val args = params as? JSONObject
+                    val prompt = args?.opt("prompt") as? String
+                    if (args == null || prompt.isNullOrBlank()) {
+                        jsonRpcError(id, -32602, "Invalid params: prompt required")
+                    } else {
+                        val maxTokens = args.optInt("max_tokens", -1)
+                        val temperature = args.optDouble("temperature", -1.0)
+                        val topP = args.optDouble("top_p", -1.0)
+                        val text = runGenerate(prompt, maxTokens, temperature, topP)
+                        jsonRpcResult(id, JSONObject().put("text", text))
+                    }
+                }
+                else -> {
+                    jsonRpcError(id, -32601, "Method not found: $method")
+                }
+            }
+        } catch (t: Exception) {
+            Log.e(TAG, "JSON-RPC $method failed", t)
+            jsonRpcError(id, -32603, t.message ?: "Internal error")
+        }
+        return if (notification) null else response
+    }
+
+    private fun runGenerate(
+        prompt: String,
+        maxTokens: Int,
+        temperature: Double,
+        topP: Double
+    ): String {
+        return runBlocking {
+            inferenceMutex.withLock {
+                val manager = ModelManager.getInstance(appContext)
+                val settingsRepo = SettingsRepository.fromDatabase(
+                    NezumiAiDatabase.getInstance(appContext)
+                )
+                var config = settingsRepo.getInferenceConfig(appContext)
+                if (maxTokens > 0) {
+                    config = config.copy(maxTokens = maxTokens)
+                }
+                if (temperature >= 0) {
+                    config = config.copy(temperature = temperature.toFloat().coerceIn(0f, 2f))
+                }
+                if (topP >= 0) {
+                    config = config.copy(topP = topP.toFloat().coerceIn(0f, 1f))
+                }
+                config = config.copy(enableToolCalling = false)
+
+                val selected = settingsRepo.getSelectedModel()
+                val engineModel = ModelSessionCoordinator.toEngineModelName(appContext, selected)
+                val loadResult = manager.initializeModel(engineModel, config)
+                if (loadResult.isFailure) {
+                    val msg = loadResult.exceptionOrNull()?.message ?: "model load failed"
+                    throw IllegalStateException(msg)
+                }
+                collectFullText(manager, API_SESSION_ID, prompt, config)
+            }
+        }
+    }
+
+    private fun jsonRpcResult(id: Any?, result: JSONObject): JsonRpcResponse {
+        val resp = JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("result", result)
+            .put("id", id ?: JSONObject.NULL)
+        return JsonRpcResponse(200, resp)
+    }
+
+    private fun jsonRpcError(id: Any?, code: Int, message: String): JsonRpcResponse {
+        val error = JSONObject()
+            .put("code", code)
+            .put("message", message)
+        val resp = JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("error", error)
+            .put("id", id ?: JSONObject.NULL)
+        val httpCode = when (code) {
+            -32700, -32600, -32601, -32602 -> 400
+            else -> 500
+        }
+        return JsonRpcResponse(httpCode, resp)
     }
 
     private fun bitmapToPngBase64(bitmap: Bitmap): String {

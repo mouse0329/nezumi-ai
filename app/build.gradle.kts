@@ -140,6 +140,7 @@ android {
                         "ggml-cpu-android_armv8.6_1",
                         "ggml-opencl",
                         "ggml-vulkan",
+                        "ggml-rpc",
                         "cllayerinfo",
                     )
                 )
@@ -170,6 +171,7 @@ android {
 
     buildTypes {
         debug {
+            applicationIdSuffix = ".devicetest"
             isMinifyEnabled = false
         }
 
@@ -401,6 +403,7 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.2.1")
 
     implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 
     implementation(platform("androidx.compose:compose-bom:2026.06.01"))
     implementation("androidx.compose.ui:ui")
@@ -447,6 +450,7 @@ dependencies {
     // Android Keystore の AES-256 マスターキーで EncryptedSharedPreferences を
     // 生成する。HfAuthManager が使う平文 SharedPreferences とは別ファイルに分離する。
     implementation("androidx.security:security-crypto:1.1.0")
+    testImplementation("org.bouncycastle:bcpkix-jdk15to18:1.72")
 
     // テレメトリ (クラッシュ収集 + パフォーマンス計測)。
     // 自動初期化 (ContentProvider) を無効化し、TelemetryGate から明示的に

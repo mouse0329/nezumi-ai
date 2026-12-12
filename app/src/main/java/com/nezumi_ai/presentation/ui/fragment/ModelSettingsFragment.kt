@@ -75,6 +75,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.FlowPreview
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -120,6 +121,7 @@ import com.nezumi_ai.data.memory.MemoryTextEmbedder
 import com.nezumi_ai.data.inference.ModelDownloadWorker
 import com.nezumi_ai.data.inference.TtsModelDownloadWorker
 import com.nezumi_ai.data.inference.ModelFileManager
+import com.nezumi_ai.data.inference.ModelManager
 import com.nezumi_ai.data.inference.ProjectConfig
 import com.nezumi_ai.data.inference.RecommendedModelCatalog
 import com.nezumi_ai.data.repository.SettingsRepository
@@ -140,6 +142,7 @@ import com.nezumi_ai.utils.ImportedModelCapabilities
 import com.nezumi_ai.utils.ImportedModelCapabilityStore
 import com.nezumi_ai.voicevox.VoicevoxManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -151,6 +154,7 @@ import android.os.Environment
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import org.json.JSONObject
 import com.nezumi_ai.sd.SdModelLayout
 import com.nezumi_ai.data.inference.cloud.CloudApiKeyStore
 import com.nezumi_ai.data.inference.cloud.CloudModelId
@@ -573,6 +577,7 @@ open class ModelSettingsFragment : Fragment() {
 
             when (selectedTab) {
                 ModelType.LLM -> {
+                    item { ClusterManagementEntryCard() }
                     item { HfCard() }
                     item {
                         Text(
@@ -791,6 +796,66 @@ open class ModelSettingsFragment : Fragment() {
                     .padding(end = 20.dp, bottom = 24.dp)
             )
         }
+        }
+    }
+
+    @Composable
+    private fun ClusterManagementEntryCard() {
+        val context = LocalContext.current
+        var clusterNodeCount by remember { mutableIntStateOf(0) }
+        var modelName by remember { mutableStateOf<String?>(null) }
+        var clusterStatusUnavailable by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            try {
+                val manager = ModelManager.getInstance(context)
+                modelName = manager.getCurrentModelName()
+                val nodesJson = manager.clusterGgufEngine().getClusterNodes()
+                val nodes = JSONObject(nodesJson).optJSONArray("nodes")
+                clusterNodeCount = (0 until (nodes?.length() ?: 0)).count { index ->
+                    nodes?.optJSONObject(index)?.optBoolean("connected", false) == true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("ModelSettingsFragment", "Failed to load cluster status", e)
+                clusterStatusUnavailable = true
+            }
+        }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Text(
+                        stringResource(R.string.cluster_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        when {
+                            clusterStatusUnavailable -> stringResource(R.string.cluster_status_unavailable)
+                            clusterNodeCount == 0 -> stringResource(R.string.cluster_not_configured)
+                            else -> stringResource(R.string.cluster_node_count, clusterNodeCount)
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    modelName?.let {
+                        Text(
+                            it.substringAfterLast('/'),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Button(onClick = { findNavController().navigate(R.id.clusterManagementFragment) }) {
+                    Text(stringResource(R.string.cluster_set_action))
+                }
+            }
         }
     }
 

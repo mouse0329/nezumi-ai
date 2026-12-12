@@ -17,7 +17,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * `:gguf` プロセスで動く [GgufInferenceEngine] を、AIDL 越しに
@@ -267,6 +272,77 @@ class RemoteGgufInferenceEngine(
         }.getOrNull()
     }
 
+    suspend fun startClusterPairing(transport: String = "WIFI"): String =
+        connection.getService().startClusterPairing(transport)
+
+    suspend fun acceptClusterPairing(): String =
+        awaitClusterResult { service, callback -> service.acceptClusterPairing(callback) }
+
+    suspend fun joinCluster(invitationJson: String): String =
+        awaitClusterResult { service, callback -> service.joinCluster(invitationJson, callback) }
+
+    suspend fun getClusterNodes(): String =
+        connection.getService().clusterNodes
+
+    suspend fun getTransformerBlockCount(modelPath: String): Int = withContext(Dispatchers.IO) {
+        val estimate = connection.estimateMemoryUsageSync(
+            modelPath = modelPath,
+            nCtx = 0,
+            nGpuLayers = 0,
+            nBatch = 0,
+            kvCacheType = "f16",
+        ) ?: throw IllegalStateException("Unable to read GGUF metadata")
+        val json = org.json.JSONObject(estimate)
+        check(json.optBoolean("ok")) {
+            json.optString("error", "Unable to read GGUF metadata")
+        }
+        json.getInt("n_layer_total").also { count ->
+            require(count > 0) { "GGUF model has no transformer blocks" }
+        }
+    }
+
+    suspend fun setClusterPlacement(endpoints: IntArray, splitWeights: FloatArray): String =
+        awaitClusterResult { service, callback ->
+            service.setClusterPlacement(endpoints, splitWeights, callback)
+        }
+
+    private suspend fun awaitClusterResult(
+        invoke: (IRemoteInferenceEngine, IRemoteStringCallback) -> Unit
+    ): String = withTimeout(CLUSTER_CALLBACK_TIMEOUT_MS) {
+        val service = connection.getService()
+        suspendCancellableCoroutine { continuation ->
+            val completed = AtomicBoolean(false)
+            val callback = object : IRemoteStringCallback.Stub() {
+                override fun onResult(value: String?) {
+                    if (completed.compareAndSet(false, true) && continuation.isActive) {
+                        if (value == null) {
+                            continuation.resumeWithException(
+                                IllegalStateException("Cluster service returned an empty result")
+                            )
+                        } else {
+                            continuation.resume(value)
+                        }
+                    }
+                }
+
+                override fun onError(message: String?) {
+                    if (completed.compareAndSet(false, true) && continuation.isActive) {
+                        continuation.resumeWithException(
+                            IllegalStateException(message ?: "Cluster operation failed")
+                        )
+                    }
+                }
+            }
+            try {
+                invoke(service, callback)
+            } catch (t: Throwable) {
+                if (completed.compareAndSet(false, true) && continuation.isActive) {
+                    continuation.resumeWithException(t)
+                }
+            }
+        }
+    }
+
     // ─── プロセス管理 / プローブ ─────────────────────────────────
 
     /**
@@ -327,6 +403,7 @@ class RemoteGgufInferenceEngine(
 
     companion object {
         private const val TAG = "RemoteGgufInferenceEngine"
+        private const val CLUSTER_CALLBACK_TIMEOUT_MS = 130_000L
 
         /**
          * マルチモーダル入力の受け渡し用ディレクトリ (cacheDir 直下)。

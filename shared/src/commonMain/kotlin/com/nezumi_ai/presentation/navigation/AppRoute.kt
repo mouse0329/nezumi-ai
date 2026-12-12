@@ -25,6 +25,7 @@ sealed interface AppRoute {
 
     data object Setup : AppRoute
     data class Settings(val startSection: Int? = null) : AppRoute
+    data object ClusterManagement : AppRoute
     data object SessionList : AppRoute
     data object License : AppRoute
     data object Help : AppRoute

@@ -8,6 +8,7 @@ import android.os.Process
 import android.util.Log
 import com.nezumi_ai.data.inference.GgufInferenceEngine
 import com.nezumi_ai.data.inference.LlamaBridge
+import com.nezumi_ai.data.inference.cluster.ClusterRpcWorkerManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,8 @@ import java.io.File
 class GgufInferenceService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val clusterRpcWorkerManagerLazy = lazy { ClusterRpcWorkerManager(applicationContext) }
+    private val clusterRpcWorkerManager by clusterRpcWorkerManagerLazy
 
     /**
      * 推論ロジック本体。プロセス内で唯一のインスタンスとして保持する。
@@ -413,6 +416,7 @@ class GgufInferenceService : Service() {
             if (modelPath.isNullOrBlank()) {
                 return """{"ok":false,"error":"modelPath is null"}"""
             }
+
             if (!LlamaBridge.ensureLoaded()) {
                 return """{"ok":false,"error":"llama_bridge not loaded"}"""
             }
@@ -429,6 +433,60 @@ class GgufInferenceService : Service() {
                     .replace("\\", "\\\\")
                     .replace("\"", "\\\"")
                 """{"ok":false,"error":"$msg"}"""
+            }
+        }
+
+        override fun startClusterPairing(transport: String?): String =
+            clusterRpcWorkerManager.startPairing(transport ?: "")
+
+        override fun acceptClusterPairing(callback: IRemoteStringCallback?) {
+            if (callback == null) return
+            serviceScope.launch {
+                try {
+                    callback.onResult(clusterRpcWorkerManager.acceptPairing())
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    Log.w(TAG, "Cluster pairing failed", t)
+                    callback.onError(t.message ?: "Cluster pairing failed")
+                }
+            }
+        }
+
+        override fun joinCluster(invitationJson: String?, callback: IRemoteStringCallback?) {
+            if (callback == null) return
+            serviceScope.launch {
+                try {
+                    if (invitationJson.isNullOrBlank()) {
+                        callback.onError("Pairing invitation is empty")
+                        return@launch
+                    }
+                    callback.onResult(clusterRpcWorkerManager.join(invitationJson))
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    Log.w(TAG, "Joining cluster failed", t)
+                    callback.onError(t.message ?: "Joining cluster failed")
+                }
+            }
+        }
+
+        override fun getClusterNodes(): String = clusterRpcWorkerManager.getNodesJson()
+
+        override fun setClusterPlacement(
+            endpoints: IntArray?,
+            splitWeights: FloatArray?,
+            callback: IRemoteStringCallback?
+        ) {
+            if (callback == null) return
+            serviceScope.launch {
+                try {
+                    requireNotNull(endpoints) { "Worker endpoints are null" }
+                    requireNotNull(splitWeights) { "Split weights are null" }
+                    callback.onResult(clusterRpcWorkerManager.setPlacement(endpoints, splitWeights))
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    Log.w(TAG, "Cluster placement failed", t)
+                    callback.onError(t.message ?: "Cluster placement failed")
+                }
             }
         }
 
@@ -476,6 +534,7 @@ class GgufInferenceService : Service() {
 
     override fun onDestroy() {
         Log.i(TAG, "onDestroy")
+        if (clusterRpcWorkerManagerLazy.isInitialized()) clusterRpcWorkerManager.close()
         serviceScope.cancel()
         super.onDestroy()
     }
