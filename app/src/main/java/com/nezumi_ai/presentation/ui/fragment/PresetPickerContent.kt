@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -100,6 +102,8 @@ internal fun PresetPickerContent(
     query: String,
     presets: List<PresetEntity>,
     models: List<PresetModelOption>,
+    clusterNodeCount: Int,
+    clusterStatusUnavailable: Boolean,
     currentPreset: PresetEntity?,
     detached: Boolean,
     overrideModelId: String,
@@ -113,6 +117,7 @@ internal fun PresetPickerContent(
     onTab: (PresetPickerTab) -> Unit,
     onQuery: (String) -> Unit,
     onBack: () -> Unit,
+    onOpenCluster: () -> Unit,
     onCreate: () -> Unit,
     onImport: () -> Unit,
     onTogglePin: (String) -> Unit,
@@ -253,6 +258,71 @@ internal fun PresetPickerContent(
                     onTab(if (tab == PresetPickerTab.MODEL) PresetPickerTab.PRESET else PresetPickerTab.MODEL)
                 }
             )
+            if (tab == PresetPickerTab.MODEL) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(radius)
+                        .background(card)
+                        .border(1.5.dp, accent, radius)
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.cluster_title),
+                            color = ink,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            modifier = Modifier.padding(top = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    when {
+                                        clusterStatusUnavailable -> R.string.cluster_entry_status_unavailable
+                                        clusterNodeCount == 0 -> R.string.cluster_entry_unconfigured
+                                        else -> R.string.cluster_entry_connected
+                                    }
+                                ),
+                                color = accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(accentBg)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                            if (!clusterStatusUnavailable) {
+                                Text(
+                                    text = stringResource(R.string.cluster_entry_node_count, clusterNodeCount),
+                                    color = sub,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = onOpenCluster,
+                        shape = RoundedCornerShape(99.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF2F66E8),
+                            contentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 11.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.cluster_set_action_short),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
         Box(
             modifier = Modifier

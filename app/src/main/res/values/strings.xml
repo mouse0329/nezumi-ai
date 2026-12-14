@@ -1920,6 +1920,11 @@ MarkItDown が各 Office / PDF 形式の読み取りに利用する Python ラ�
     <string name="cluster_node_count">接続ノード: %1$d</string>
     <string name="cluster_status_unavailable">クラスター状態を取得できません</string>
     <string name="cluster_set_action">設定</string>
+    <string name="cluster_set_action_short">セット</string>
+    <string name="cluster_entry_unconfigured">未設定</string>
+    <string name="cluster_entry_connected">接続中</string>
+    <string name="cluster_entry_status_unavailable">状態取得不可</string>
+    <string name="cluster_entry_node_count">ノード %1$d台</string>
     <string name="cluster_description">Wi-Fi上のAndroid端末を安全に接続し、GGUFモデルの層を分散します。両端末でこの画面を開いてください。</string>
     <string name="cluster_permission_required">端末間の接続にはローカルネットワーク権限が必要です。</string>
     <string name="cluster_permission_denied">ローカルネットワーク権限が許可されていません。</string>

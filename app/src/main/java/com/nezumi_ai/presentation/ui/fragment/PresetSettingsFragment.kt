@@ -96,6 +96,7 @@ import com.nezumi_ai.presentation.ui.theme.createNotoSansJpTypography
 class PresetSettingsFragment : Fragment() {
     private lateinit var presetRepository: PresetRepository
     private var presetLoadStarted = false
+    private var clusterStatusRefreshKey by mutableIntStateOf(0)
 
     /**
      * プリセットを閉じた時点でチャットのモデルロードを始める。
@@ -223,6 +224,7 @@ class PresetSettingsFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
+        clusterStatusRefreshKey++
         // listFiles / 検証を含むため IO へ。メインスレッドで走らせるとプリセット画面復帰が重い。
         viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             presetRepository.ensurePlainPresetsForDownloadedModels()
@@ -254,6 +256,8 @@ class PresetSettingsFragment : Fragment() {
         }
         var overrideModelId by remember { mutableStateOf(PreferencesHelper.getPresetModelOverride(ctx)) }
         var tab by remember { mutableStateOf(PresetPickerTab.PRESET) }
+        var clusterNodeCount by remember { mutableIntStateOf(0) }
+        var clusterStatusUnavailable by remember { mutableStateOf(false) }
         var query by remember { mutableStateOf("") }
         var pins by remember { mutableStateOf(PreferencesHelper.getPresetPins(ctx).toSet()) }
         var expandedIds by remember { mutableStateOf(setOf<String>()) }
@@ -272,6 +276,22 @@ class PresetSettingsFragment : Fragment() {
                 com.nezumi_ai.data.repository.SettingsRepository
                     .fromDatabase(NezumiAiDatabase.getInstance(appCtx))
                     .getSelectedModel()
+            }
+        }
+        LaunchedEffect(clusterStatusRefreshKey) {
+            clusterStatusUnavailable = false
+            try {
+                val manager = com.nezumi_ai.data.inference.ModelManager.getInstance(ctx)
+                val nodesJson = manager.clusterGgufEngine().getClusterNodes()
+                val nodes = org.json.JSONObject(nodesJson).optJSONArray("nodes")
+                clusterNodeCount = (0 until (nodes?.length() ?: 0)).count { index ->
+                    nodes?.optJSONObject(index)?.optBoolean("connected", false) == true
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("PresetSettings", "Failed to load cluster status", e)
+                clusterStatusUnavailable = true
             }
         }
         val currentPreset = presets.firstOrNull { it.id == currentPresetId }
@@ -365,6 +385,8 @@ class PresetSettingsFragment : Fragment() {
             query = query,
             presets = presets,
             models = downloadedModelOptions,
+            clusterNodeCount = clusterNodeCount,
+            clusterStatusUnavailable = clusterStatusUnavailable,
             currentPreset = currentPreset,
             detached = detached,
             overrideModelId = overrideModelId,
@@ -390,6 +412,7 @@ class PresetSettingsFragment : Fragment() {
                 startPresetModelLoad()
                 findNavController().navigateUp()
             },
+            onOpenCluster = { findNavController().navigate(R.id.clusterManagementFragment) },
             onCreate = { showCreateDialog = true },
             onImport = {
                 presetImportOpenLauncher.launch(arrayOf("*/*"))

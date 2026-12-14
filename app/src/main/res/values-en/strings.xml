@@ -1836,6 +1836,11 @@ When you attach and send it, the contents are automatically converted to Markdow
     <string name="cluster_node_count">Connected nodes: %1$d</string>
     <string name="cluster_status_unavailable">Unable to load cluster status</string>
     <string name="cluster_set_action">Configure</string>
+    <string name="cluster_set_action_short">Set</string>
+    <string name="cluster_entry_unconfigured">Not set</string>
+    <string name="cluster_entry_connected">Connected</string>
+    <string name="cluster_entry_status_unavailable">Status unavailable</string>
+    <string name="cluster_entry_node_count">Nodes: %1$d</string>
     <string name="cluster_description">Securely connect Android devices over Wi-Fi to split GGUF model layers. Open this screen on both devices.</string>
     <string name="cluster_permission_required">Local network permission is required to connect devices.</string>
     <string name="cluster_permission_denied">Local network permission was not granted.</string>
