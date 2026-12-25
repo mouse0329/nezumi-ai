@@ -110,7 +110,7 @@ android {
             applicationIdSuffix = ".open"
         }
 
-        buildConfigField("String", "LITERTLM_VERSION", "\"0.19.0\"")
+        buildConfigField("String", "LITERTLM_VERSION", "\"0.20.1\"")
         buildConfigField("String", "LLAMACPP_VERSION", "\"$llamaCppVersion\"")
 
         // テレメトリ (Sentry) の DSN。空文字の場合、TelemetryGate は初期化を行わない。
@@ -432,7 +432,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.11.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.0")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")
 
     implementation("androidx.biometric:biometric:1.1.0")

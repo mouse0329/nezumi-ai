@@ -281,6 +281,7 @@ if(EXISTS ${LLAMA_CPP_UPSTREAM_DIR}/CMakeLists.txt)
     set(LLAMA_BUILD_APP OFF CACHE BOOL "" FORCE)
     set(LLAMA_BUILD_COMMON ON CACHE BOOL "" FORCE) # チャットテンプレート等で後々必要
     set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)   # マルチモーダル (mtmd) ライブラリを生成
+    set(LLAMA_BUILD_IS_DEV OFF CACHE BOOL "" FORCE) # v1.1.1 のリリース版として報告する
 
     # --- バックエンド ---
     set(GGML_CPU_REPACK ON CACHE BOOL "" FORCE)   # 量子化 GEMM の速度を優先
